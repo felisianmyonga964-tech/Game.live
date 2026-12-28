@@ -31,6 +31,7 @@ jobs:
       - name: Generate Flutter Android project & apply LEGA files
         run: |
           flutter create --org com.legagaming.live --platforms android lega_mobile_app
+          rm -rf lega_mobile_app/test
           cp flutter-companion/pubspec.yaml lega_mobile_app/pubspec.yaml
           rm -rf lega_mobile_app/lib/*
           cp -r flutter-companion/lib/* lega_mobile_app/lib/

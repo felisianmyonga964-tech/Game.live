@@ -157,10 +157,6 @@ class _LiveScreenState extends State<LiveScreen> {
       try {
         await FlutterForegroundTask.startService(
           serviceId: 1001,
-          serviceTypes: [
-            ForegroundServiceTypes.mediaProjection,
-            if (_includeMic) ForegroundServiceTypes.microphone,
-          ],
           notificationTitle: 'LEGA GAMING LIVE',
           notificationText: 'Unarusha skrini live: $title',
         );
