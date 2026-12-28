@@ -32,8 +32,12 @@ jobs:
         run: |
           flutter create --org com.legagaming.live --platforms android lega_mobile_app
           cp flutter-companion/pubspec.yaml lega_mobile_app/pubspec.yaml
-          cp flutter-companion/lib/main.dart lega_mobile_app/lib/main.dart
+          rm -rf lega_mobile_app/lib/*
+          cp -r flutter-companion/lib/* lega_mobile_app/lib/
           cp flutter-companion/android/app/src/main/AndroidManifest.xml lega_mobile_app/android/app/src/main/AndroidManifest.xml
+          if [ -f flutter-companion/android/app/google-services.json ]; then
+            cp flutter-companion/android/app/google-services.json lega_mobile_app/android/app/google-services.json
+          fi
 
           # Ensure minSdk 24 and targetSdk 34 for both Groovy and Kotlin Gradle templates
           if [ -f lega_mobile_app/android/app/build.gradle ]; then
@@ -50,6 +54,10 @@ jobs:
       - name: Install Flutter packages
         working-directory: lega_mobile_app
         run: flutter pub get
+
+      - name: Analyze Dart code
+        working-directory: lega_mobile_app
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
       - name: Build Android Release APK
         working-directory: lega_mobile_app

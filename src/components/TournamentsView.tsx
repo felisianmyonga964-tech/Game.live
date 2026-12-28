@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   collection,
+  deleteDoc,
   doc,
   getDocs,
   increment,
@@ -11,9 +12,22 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { ArrowLeft, Calendar, Crown, Plus, Swords, Trophy, Users, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  Calendar,
+  Crown,
+  ImagePlus,
+  Loader2,
+  Pencil,
+  Plus,
+  Swords,
+  Trash2,
+  Trophy,
+  Users,
+  X,
+} from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
-import { clipText, makeId } from '../lib/validation.ts';
+import { clipText, makeId, uploadMediaFile } from '../lib/validation.ts';
 import {
   GAME_TITLES,
   TEAM_COLOR_PRESETS,
@@ -23,6 +37,7 @@ import {
   type TournamentRegistrationDoc,
   type UserPublic,
 } from '../types.ts';
+import { TeamCrest } from './BrandMark.tsx';
 
 interface TournamentsViewProps {
   currentUser: UserPublic | null;
@@ -53,8 +68,24 @@ export function TournamentsView({
   const [createOpen, setCreateOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState<TournamentDoc | null>(null);
   const [joinTeam, setJoinTeam] = useState('Real Madrid');
+  const [joinLogo, setJoinLogo] = useState('');
+  const [uploadingLogo, setUploadingLogo] = useState(false);
   const [winnerInput, setWinnerInput] = useState('');
   const [saving, setSaving] = useState(false);
+
+  // Full editable league table row modal (null = closed, 'new' = add manual row, else edit row)
+  const [rowModalMode, setRowModalMode] = useState<'new' | 'edit' | null>(null);
+  const [editingRowId, setEditingRowId] = useState<string>('');
+  const [rowDisplayName, setRowDisplayName] = useState('');
+  const [rowTeamName, setRowTeamName] = useState('');
+  const [rowTeamLogo, setRowTeamLogo] = useState('');
+  const [rowPlayed, setRowPlayed] = useState(0);
+  const [rowWon, setRowWon] = useState(0);
+  const [rowDrawn, setRowDrawn] = useState(0);
+  const [rowLost, setRowLost] = useState(0);
+  const [rowGf, setRowGf] = useState(0);
+  const [rowGa, setRowGa] = useState(0);
+  const [rowPts, setRowPts] = useState(0);
 
   // Create form
   const [title, setTitle] = useState('');
@@ -134,6 +165,33 @@ export function TournamentsView({
     }
   };
 
+  const handleLogoPick = async (file: File | null, target: 'join' | 'row') => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      onToast('Chagua picha ya logo (PNG, JPG, WebP, au GIF).', 'error');
+      return;
+    }
+    setUploadingLogo(true);
+    try {
+      const uploaded = await uploadMediaFile(file);
+      if (target === 'join') setJoinLogo(uploaded.url);
+      else setRowTeamLogo(uploaded.url);
+      onToast('Logo ya timu imepakiwa!', 'success');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Imeshindikana kupakia logo.', 'error');
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
+
+  const sortStandings = (rows: TournamentRegistrationDoc[]) =>
+    [...rows].sort(
+      (a, b) =>
+        b.points - a.points ||
+        b.goalsFor - b.goalsAgainst - (a.goalsFor - a.goalsAgainst) ||
+        b.goalsFor - a.goalsFor,
+    );
+
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser || !joinOpen) {
@@ -149,6 +207,7 @@ export function TournamentsView({
         userId: currentUser.uid,
         displayName: clipText(currentUser.displayName, 60),
         teamName: clipText(joinTeam, 40) || 'My Club FC',
+        teamLogo: joinLogo,
         played: 0,
         won: 0,
         drawn: 0,
@@ -165,20 +224,155 @@ export function TournamentsView({
       });
       await batch.commit();
       setJoinOpen(null);
+      setJoinLogo('');
       onToast('Registered for tournament!', 'success');
       if (selected?.id === joinOpen.id) {
         const snap = await getDocs(query(collection(db, `tournaments/${joinOpen.id}/registrations`), limit(128)));
         setRegistrations(
-          snap.docs.map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<TournamentRegistrationDoc, 'id'>),
-          })),
+          sortStandings(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<TournamentRegistrationDoc, 'id'>),
+            })),
+          ),
         );
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `tournaments/${joinOpen.id}/registrations`);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const openAddRowModal = () => {
+    setRowModalMode('new');
+    setEditingRowId('');
+    setRowDisplayName('');
+    setRowTeamName('');
+    setRowTeamLogo('');
+    setRowPlayed(0);
+    setRowWon(0);
+    setRowDrawn(0);
+    setRowLost(0);
+    setRowGf(0);
+    setRowGa(0);
+    setRowPts(0);
+  };
+
+  const openEditRowModal = (row: TournamentRegistrationDoc) => {
+    setRowModalMode('edit');
+    setEditingRowId(row.id);
+    setRowDisplayName(row.displayName);
+    setRowTeamName(row.teamName);
+    setRowTeamLogo(row.teamLogo || '');
+    setRowPlayed(row.played);
+    setRowWon(row.won);
+    setRowDrawn(row.drawn);
+    setRowLost(row.lost);
+    setRowGf(row.goalsFor);
+    setRowGa(row.goalsAgainst);
+    setRowPts(row.points);
+  };
+
+  const autoCalcFromWdl = (w: number, d: number, l: number) => {
+    setRowWon(w);
+    setRowDrawn(d);
+    setRowLost(l);
+    setRowPlayed(w + d + l);
+    setRowPts(w * 3 + d);
+  };
+
+  const handleSaveRow = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selected || !currentUser || !rowModalMode) return;
+    const cleanPlayer = clipText(rowDisplayName, 60);
+    const cleanTeam = clipText(rowTeamName, 40);
+    if (!cleanPlayer || !cleanTeam) {
+      onToast('Jaza jina la mchezaji na jina la timu.', 'error');
+      return;
+    }
+
+    const stats = {
+      displayName: cleanPlayer,
+      teamName: cleanTeam,
+      teamLogo: rowTeamLogo,
+      played: Math.max(0, Math.floor(Number(rowPlayed) || 0)),
+      won: Math.max(0, Math.floor(Number(rowWon) || 0)),
+      drawn: Math.max(0, Math.floor(Number(rowDrawn) || 0)),
+      lost: Math.max(0, Math.floor(Number(rowLost) || 0)),
+      goalsFor: Math.max(0, Math.floor(Number(rowGf) || 0)),
+      goalsAgainst: Math.max(0, Math.floor(Number(rowGa) || 0)),
+      points: Math.max(0, Math.floor(Number(rowPts) || 0)),
+      updatedAt: serverTimestamp(),
+    };
+
+    setSaving(true);
+    try {
+      if (rowModalMode === 'new') {
+        const newId = makeId('club');
+        const regRef = doc(db, 'tournaments', selected.id, 'registrations', newId);
+        const batch = writeBatch(db);
+        batch.set(regRef, {
+          userId: newId,
+          ...stats,
+          registeredAt: serverTimestamp(),
+        });
+        if (selected.playersCount < selected.maxPlayers) {
+          batch.update(doc(db, 'tournaments', selected.id), {
+            playersCount: increment(1),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        setRegistrations((prev) =>
+          sortStandings([
+            ...prev,
+            {
+              id: newId,
+              userId: newId,
+              ...stats,
+              registeredAt: null,
+              updatedAt: null,
+            },
+          ]),
+        );
+        setSelected({ ...selected, playersCount: Math.min(selected.maxPlayers, selected.playersCount + 1) });
+        onToast(`${cleanTeam} imeongezwa kwenye jedwali!`, 'success');
+      } else {
+        const targetRef = doc(db, 'tournaments', selected.id, 'registrations', editingRowId);
+        await updateDoc(targetRef, stats);
+        setRegistrations((prev) =>
+          sortStandings(
+            prev.map((item) =>
+              item.id === editingRowId ? { ...item, ...stats, updatedAt: item.updatedAt } : item,
+            ),
+          ),
+        );
+        onToast(`Jedwali limesasishwa kwa ${cleanTeam}!`, 'success');
+      }
+      setRowModalMode(null);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `tournaments/${selected.id}/registrations`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteRow = async (row: TournamentRegistrationDoc) => {
+    if (!selected) return;
+    try {
+      await deleteDoc(doc(db, 'tournaments', selected.id, 'registrations', row.id));
+      if (selected.playersCount > 0) {
+        await updateDoc(doc(db, 'tournaments', selected.id), {
+          playersCount: increment(-1),
+          updatedAt: serverTimestamp(),
+        }).catch(() => undefined);
+      }
+      setRegistrations((prev) => prev.filter((item) => item.id !== row.id));
+      setSelected({ ...selected, playersCount: Math.max(0, selected.playersCount - 1) });
+      onToast(`${row.teamName} imeondolewa kwenye jedwali.`, 'info');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `tournaments/${selected.id}/registrations/${row.id}`);
     }
   };
 
@@ -202,9 +396,11 @@ export function TournamentsView({
             player1Name: p1.displayName,
             player1Team: p1.teamName,
             player1Color: TEAM_COLOR_PRESETS[i % TEAM_COLOR_PRESETS.length],
+            player1Logo: p1.teamLogo || '',
             player2Name: p2.displayName,
             player2Team: p2.teamName,
             player2Color: TEAM_COLOR_PRESETS[(i + 1) % TEAM_COLOR_PRESETS.length],
+            player2Logo: p2.teamLogo || '',
             game: cup.game,
             tournamentId: cup.id,
             tournamentName: cup.title,
@@ -230,9 +426,11 @@ export function TournamentsView({
               player1Name: p1.displayName,
               player1Team: p1.teamName,
               player1Color: TEAM_COLOR_PRESETS[i % TEAM_COLOR_PRESETS.length],
+              player1Logo: p1.teamLogo || '',
               player2Name: p2.displayName,
               player2Team: p2.teamName,
               player2Color: TEAM_COLOR_PRESETS[j % TEAM_COLOR_PRESETS.length],
+              player2Logo: p2.teamLogo || '',
               game: cup.game,
               tournamentId: cup.id,
               tournamentName: cup.title,
@@ -284,7 +482,7 @@ export function TournamentsView({
 
   const adjustStanding = async (row: TournamentRegistrationDoc, outcome: 'win' | 'draw' | 'loss') => {
     if (!selected) return;
-    const ref = doc(db, 'tournaments', selected.id, 'registrations', row.userId);
+    const ref = doc(db, 'tournaments', selected.id, 'registrations', row.id);
     const next = {
       played: row.played + 1,
       won: row.won + (outcome === 'win' ? 1 : 0),
@@ -296,9 +494,9 @@ export function TournamentsView({
     try {
       await updateDoc(ref, next);
       setRegistrations((prev) =>
-        prev
-          .map((item) => (item.userId === row.userId ? { ...item, ...next, updatedAt: item.updatedAt } : item))
-          .sort((a, b) => b.points - a.points || (b.goalsFor - b.goalsAgainst) - (a.goalsFor - a.goalsAgainst)),
+        sortStandings(
+          prev.map((item) => (item.id === row.id ? { ...item, ...next, updatedAt: item.updatedAt } : item)),
+        ),
       );
       onToast(`Recorded ${outcome} for ${row.displayName}.`, 'success');
     } catch (err) {
@@ -406,82 +604,283 @@ export function TournamentsView({
           )}
         </div>
 
-        {/* Standings Table */}
+        {/* Standings Table (Editable League Table) */}
         <div className="lega-surface rounded-2xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-blue-500/15 flex items-center justify-between">
-            <h2 className="font-display text-2xl font-bold text-white">Standings &amp; Points</h2>
-            <span className="text-xs text-slate-400 font-mono-num">{registrations.length} registered</span>
+          <div className="px-5 py-4 border-b border-blue-500/15 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-2xl font-bold text-white">League Table &amp; Standings</h2>
+              <span className="text-xs text-slate-400 font-mono-num">{registrations.length} teams</span>
+            </div>
+            {canManage && (
+              <button
+                type="button"
+                onClick={openAddRowModal}
+                className="min-h-[38px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add Team Row
+              </button>
+            )}
           </div>
           {loadingRegs ? (
             <div className="p-8 text-center text-sm text-slate-400">Loading standings...</div>
           ) : registrations.length === 0 ? (
             <div className="p-8 text-center text-sm text-slate-400">
-              No players registered yet. Be the first to join!
+              No players registered yet. Join or add a team row to start the league table!
             </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-[#090F29] text-slate-400 font-semibold border-b border-blue-500/15">
                   <tr>
-                    <th className="py-3 px-4">#</th>
-                    <th className="py-3 px-4">Player / Club</th>
-                    <th className="py-3 px-3 text-center">P</th>
-                    <th className="py-3 px-3 text-center">W</th>
-                    <th className="py-3 px-3 text-center">D</th>
-                    <th className="py-3 px-3 text-center">L</th>
-                    <th className="py-3 px-3 text-center">PTS</th>
-                    {canManage && selected.status !== 'completed' && (
-                      <th className="py-3 px-4 text-right">Record</th>
-                    )}
+                    <th className="py-3 px-3">#</th>
+                    <th className="py-3 px-3">Club / Player</th>
+                    <th className="py-3 px-2 text-center">P</th>
+                    <th className="py-3 px-2 text-center">W</th>
+                    <th className="py-3 px-2 text-center">D</th>
+                    <th className="py-3 px-2 text-center">L</th>
+                    <th className="py-3 px-2 text-center">GF</th>
+                    <th className="py-3 px-2 text-center">GA</th>
+                    <th className="py-3 px-2 text-center">GD</th>
+                    <th className="py-3 px-2 text-center">PTS</th>
+                    {canManage && <th className="py-3 px-3 text-right">Edit</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-blue-500/10">
-                  {registrations.map((row, idx) => (
-                    <tr key={row.id} className="hover:bg-blue-500/5">
-                      <td className="py-3 px-4 font-mono-num font-bold text-slate-300">{idx + 1}</td>
-                      <td className="py-3 px-4">
-                        <div className="font-bold text-white">{row.displayName}</div>
-                        <div className="text-[11px] text-slate-400">{row.teamName}</div>
-                      </td>
-                      <td className="py-3 px-3 text-center font-mono-num">{row.played}</td>
-                      <td className="py-3 px-3 text-center font-mono-num text-emerald-300">{row.won}</td>
-                      <td className="py-3 px-3 text-center font-mono-num text-slate-300">{row.drawn}</td>
-                      <td className="py-3 px-3 text-center font-mono-num text-rose-300">{row.lost}</td>
-                      <td className="py-3 px-3 text-center font-mono-num font-bold text-amber-300">{row.points}</td>
-                      {canManage && selected.status !== 'completed' && (
-                        <td className="py-3 px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex gap-1">
-                            <button
-                              type="button"
-                              onClick={() => void adjustStanding(row, 'win')}
-                              className="px-2 py-1 rounded bg-emerald-600/25 text-emerald-200 font-bold cursor-pointer"
-                            >
-                              +W
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void adjustStanding(row, 'draw')}
-                              className="px-2 py-1 rounded bg-slate-700 text-slate-200 font-bold cursor-pointer"
-                            >
-                              +D
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void adjustStanding(row, 'loss')}
-                              className="px-2 py-1 rounded bg-rose-600/25 text-rose-200 font-bold cursor-pointer"
-                            >
-                              +L
-                            </button>
+                  {registrations.map((row, idx) => {
+                    const gd = row.goalsFor - row.goalsAgainst;
+                    return (
+                      <tr key={row.id} className="hover:bg-blue-500/5">
+                        <td className="py-2.5 px-3 font-mono-num font-bold text-slate-300">{idx + 1}</td>
+                        <td className="py-2.5 px-3">
+                          <div className="flex items-center gap-2.5 min-w-[140px]">
+                            <TeamCrest
+                              name={row.teamName}
+                              color={TEAM_COLOR_PRESETS[idx % TEAM_COLOR_PRESETS.length]}
+                              logoUrl={row.teamLogo}
+                              size="sm"
+                            />
+                            <div className="min-w-0">
+                              <div className="font-bold text-white truncate">{row.teamName}</div>
+                              <div className="text-[11px] text-slate-400 truncate">{row.displayName}</div>
+                            </div>
                           </div>
                         </td>
-                      )}
-                    </tr>
-                  ))}
+                        <td className="py-2.5 px-2 text-center font-mono-num">{row.played}</td>
+                        <td className="py-2.5 px-2 text-center font-mono-num text-emerald-300">{row.won}</td>
+                        <td className="py-2.5 px-2 text-center font-mono-num text-slate-300">{row.drawn}</td>
+                        <td className="py-2.5 px-2 text-center font-mono-num text-rose-300">{row.lost}</td>
+                        <td className="py-2.5 px-2 text-center font-mono-num text-slate-300">{row.goalsFor}</td>
+                        <td className="py-2.5 px-2 text-center font-mono-num text-slate-400">{row.goalsAgainst}</td>
+                        <td className="py-2.5 px-2 text-center font-mono-num text-blue-300">
+                          {gd > 0 ? `+${gd}` : gd}
+                        </td>
+                        <td className="py-2.5 px-2 text-center font-mono-num font-bold text-amber-300">{row.points}</td>
+                        {canManage && (
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              {selected.status !== 'completed' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => void adjustStanding(row, 'win')}
+                                    className="px-1.5 py-1 rounded bg-emerald-600/25 text-emerald-200 font-bold cursor-pointer"
+                                    title="Quick +1 Win"
+                                  >
+                                    +W
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void adjustStanding(row, 'draw')}
+                                    className="px-1.5 py-1 rounded bg-slate-700 text-slate-200 font-bold cursor-pointer"
+                                    title="Quick +1 Draw"
+                                  >
+                                    +D
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void adjustStanding(row, 'loss')}
+                                    className="px-1.5 py-1 rounded bg-rose-600/25 text-rose-200 font-bold cursor-pointer"
+                                    title="Quick +1 Loss"
+                                  >
+                                    +L
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openEditRowModal(row)}
+                                className="p-1.5 rounded bg-blue-600/25 text-blue-200 hover:bg-blue-600/40 cursor-pointer"
+                                aria-label="Edit team row"
+                                title="Edit stats & logo"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteRow(row)}
+                                className="p-1.5 rounded bg-red-600/20 text-red-200 hover:bg-red-600/35 cursor-pointer"
+                                aria-label="Delete team row"
+                                title="Delete row"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           )}
         </div>
+
+        {/* Add / Edit League Table Row Modal */}
+        {rowModalMode && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 overflow-y-auto">
+            <form onSubmit={(e) => void handleSaveRow(e)} className="lega-surface rounded-2xl p-5 max-w-md w-full space-y-4 my-auto">
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-2xl font-bold text-white">
+                  {rowModalMode === 'new' ? 'Add Team Row' : 'Edit League Row'}
+                </h2>
+                <button type="button" onClick={() => setRowModalMode(null)} className="text-slate-400 hover:text-white cursor-pointer">
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-3 rounded-xl bg-[#070B1E] border border-blue-500/20 p-3">
+                <TeamCrest name={rowTeamName || 'FC'} logoUrl={rowTeamLogo} size="md" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-white">Logo ya Timu</div>
+                  <div className="text-[11px] text-slate-400">Chagua picha ya logo kutoka kwenye simu yako.</div>
+                </div>
+                <label className="min-h-[36px] px-3 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 border border-blue-400/35 text-xs font-semibold text-blue-100 flex items-center gap-1.5 cursor-pointer shrink-0">
+                  {uploadingLogo ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImagePlus className="h-3.5 w-3.5" />}
+                  Logo
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="sr-only"
+                    disabled={uploadingLogo}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] || null;
+                      e.target.value = '';
+                      void handleLogoPick(f, 'row');
+                    }}
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  required
+                  maxLength={40}
+                  value={rowTeamName}
+                  onChange={(e) => setRowTeamName(e.target.value)}
+                  placeholder="Team / Club name"
+                  className="h-11 rounded-xl bg-[#070B1E] border border-blue-500/25 px-3 text-sm text-white"
+                />
+                <input
+                  type="text"
+                  required
+                  maxLength={60}
+                  value={rowDisplayName}
+                  onChange={(e) => setRowDisplayName(e.target.value)}
+                  placeholder="Player / Manager name"
+                  className="h-11 rounded-xl bg-[#070B1E] border border-blue-500/25 px-3 text-sm text-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-4 gap-2 text-center">
+                <div>
+                  <label className="block text-[10px] text-slate-400 mb-1">P</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={rowPlayed}
+                    onChange={(e) => setRowPlayed(Number(e.target.value))}
+                    className="w-full h-10 rounded-lg bg-[#070B1E] border border-blue-500/25 text-center font-mono-num text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-emerald-300 mb-1">W</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={rowWon}
+                    onChange={(e) => autoCalcFromWdl(Math.max(0, Number(e.target.value)), rowDrawn, rowLost)}
+                    className="w-full h-10 rounded-lg bg-[#070B1E] border border-emerald-500/30 text-center font-mono-num text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-slate-300 mb-1">D</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={rowDrawn}
+                    onChange={(e) => autoCalcFromWdl(rowWon, Math.max(0, Number(e.target.value)), rowLost)}
+                    className="w-full h-10 rounded-lg bg-[#070B1E] border border-slate-600 text-center font-mono-num text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-rose-300 mb-1">L</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={rowLost}
+                    onChange={(e) => autoCalcFromWdl(rowWon, rowDrawn, Math.max(0, Number(e.target.value)))}
+                    className="w-full h-10 rounded-lg bg-[#070B1E] border border-rose-500/30 text-center font-mono-num text-sm text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div>
+                  <label className="block text-[10px] text-slate-400 mb-1">GF (Goals For)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={rowGf}
+                    onChange={(e) => setRowGf(Number(e.target.value))}
+                    className="w-full h-10 rounded-lg bg-[#070B1E] border border-blue-500/25 text-center font-mono-num text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-slate-400 mb-1">GA (Against)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={rowGa}
+                    onChange={(e) => setRowGa(Number(e.target.value))}
+                    className="w-full h-10 rounded-lg bg-[#070B1E] border border-blue-500/25 text-center font-mono-num text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-amber-300 mb-1">PTS (Override)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={rowPts}
+                    onChange={(e) => setRowPts(Number(e.target.value))}
+                    className="w-full h-10 rounded-lg bg-[#070B1E] border border-amber-500/40 text-center font-mono-num text-sm font-bold text-amber-300"
+                  />
+                </div>
+              </div>
+
+              <div className="flex gap-2 justify-end">
+                <button type="button" onClick={() => setRowModalMode(null)} className="px-4 py-2 rounded-xl bg-slate-800 text-sm text-slate-200 cursor-pointer">
+                  Cancel
+                </button>
+                <button type="submit" disabled={saving || uploadingLogo} className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-sm font-bold text-white cursor-pointer">
+                  {saving ? 'Saving...' : 'Save Row'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
 
         {/* Linked Fixtures */}
         {cupFixtures.length > 0 && (
@@ -733,6 +1132,28 @@ export function TournamentsView({
                 <X className="h-5 w-5" />
               </button>
             </div>
+            <div className="flex items-center gap-3 rounded-xl bg-[#070B1E] border border-amber-500/25 p-3">
+              <TeamCrest name={joinTeam || 'FC'} logoUrl={joinLogo} size="md" />
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-semibold text-white">Logo ya Timu (hiari)</div>
+                <div className="text-[11px] text-slate-400">Chagua logo kutoka kwenye simu.</div>
+              </div>
+              <label className="min-h-[36px] px-3 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/35 text-xs font-semibold text-amber-100 flex items-center gap-1.5 cursor-pointer shrink-0">
+                {uploadingLogo ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImagePlus className="h-3.5 w-3.5" />}
+                Logo
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="sr-only"
+                  disabled={uploadingLogo}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] || null;
+                    e.target.value = '';
+                    void handleLogoPick(f, 'join');
+                  }}
+                />
+              </label>
+            </div>
             <div className="space-y-2">
               <label className="text-xs font-semibold text-slate-300" htmlFor="join-team">
                 Your club / team name
@@ -752,7 +1173,7 @@ export function TournamentsView({
               <button type="button" onClick={() => setJoinOpen(null)} className="px-4 py-2 rounded-xl bg-slate-800 text-sm text-slate-200 cursor-pointer">
                 Cancel
               </button>
-              <button type="submit" disabled={saving} className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-sm font-bold cursor-pointer">
+              <button type="submit" disabled={saving || uploadingLogo} className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-sm font-bold cursor-pointer">
                 Confirm Registration
               </button>
             </div>

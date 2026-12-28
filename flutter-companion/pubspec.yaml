@@ -13,6 +13,9 @@ dependencies:
   web_socket_channel: ^3.0.1
   flutter_foreground_task: ^8.13.0
   http: ^1.2.2
+  image_picker: ^1.1.2
+  shared_preferences: ^2.3.2
+
 
 dev_dependencies:
   flutter_test:

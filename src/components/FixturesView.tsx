@@ -9,9 +9,9 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { Bell, BellRing, Calendar, Clock, Plus, Trash2, Trophy, X } from 'lucide-react';
+import { Bell, BellRing, Calendar, Clock, ImagePlus, Loader2, Plus, Trash2, Trophy, X } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
-import { clipText, makeId } from '../lib/validation.ts';
+import { clipText, makeId, uploadMediaFile } from '../lib/validation.ts';
 import {
   GAME_TITLES,
   TEAM_COLOR_PRESETS,
@@ -21,6 +21,7 @@ import {
   type UserPublic,
 } from '../types.ts';
 import { TeamCrest } from './BrandMark.tsx';
+import { MatchDayPoster } from './MatchDayPoster.tsx';
 
 interface FixturesViewProps {
   currentUser: UserPublic | null;
@@ -49,9 +50,14 @@ export function FixturesView({
   const [p1Name, setP1Name] = useState('');
   const [p1Team, setP1Team] = useState('Real Madrid');
   const [p1Color, setP1Color] = useState('#F8FAFC');
+  const [p1Logo, setP1Logo] = useState('');
+  const [p1Photo, setP1Photo] = useState('');
   const [p2Name, setP2Name] = useState('');
   const [p2Team, setP2Team] = useState('Barcelona');
   const [p2Color, setP2Color] = useState('#2563EB');
+  const [p2Logo, setP2Logo] = useState('');
+  const [p2Photo, setP2Photo] = useState('');
+  const [uploadingSlot, setUploadingSlot] = useState<'p1' | 'p2' | 'p1Photo' | 'p2Photo' | null>(null);
   const [game, setGame] = useState<GameTitle>('eFootball');
   const [tournamentId, setTournamentId] = useState('');
   const [tournamentName, setTournamentName] = useState('');
@@ -63,12 +69,48 @@ export function FixturesView({
   const [score1, setScore1] = useState(0);
   const [score2, setScore2] = useState(0);
   const [nextStatus, setNextStatus] = useState<'upcoming' | 'live' | 'finished'>('live');
+  const [editP1Logo, setEditP1Logo] = useState('');
+  const [editP2Logo, setEditP2Logo] = useState('');
+  const [editP1Photo, setEditP1Photo] = useState('');
+  const [editP2Photo, setEditP2Photo] = useState('');
 
   const filtered = fixtures.filter((f) => {
     if (f.status !== tab) return false;
     if (gameFilter !== 'All' && f.game !== gameFilter) return false;
     return true;
   });
+
+  const handleImageUpload = async (
+    file: File | null,
+    slot: 'p1' | 'p2' | 'p1Photo' | 'p2Photo',
+    forEditModal = false,
+  ) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      onToast('Chagua picha (PNG, JPG, WebP, au GIF).', 'error');
+      return;
+    }
+    setUploadingSlot(slot);
+    try {
+      const uploaded = await uploadMediaFile(file);
+      if (forEditModal) {
+        if (slot === 'p1') setEditP1Logo(uploaded.url);
+        else if (slot === 'p2') setEditP2Logo(uploaded.url);
+        else if (slot === 'p1Photo') setEditP1Photo(uploaded.url);
+        else setEditP2Photo(uploaded.url);
+      } else {
+        if (slot === 'p1') setP1Logo(uploaded.url);
+        else if (slot === 'p2') setP2Logo(uploaded.url);
+        else if (slot === 'p1Photo') setP1Photo(uploaded.url);
+        else setP2Photo(uploaded.url);
+      }
+      onToast(slot.includes('Photo') ? 'Picha ya mchezaji imepakiwa!' : 'Logo imepakiwa!', 'success');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Imeshindikana kupakia picha.', 'error');
+    } finally {
+      setUploadingSlot(null);
+    }
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -91,9 +133,13 @@ export function FixturesView({
         player1Name: cleanP1,
         player1Team: clipText(p1Team, 40) || 'Home FC',
         player1Color: p1Color,
+        player1Logo: p1Logo,
+        player1Photo: p1Photo,
         player2Name: cleanP2,
         player2Team: clipText(p2Team, 40) || 'Away FC',
         player2Color: p2Color,
+        player2Logo: p2Logo,
+        player2Photo: p2Photo,
         game,
         tournamentId: selectedCup ? selectedCup.id : '',
         tournamentName: clipText(selectedCup ? selectedCup.title : tournamentName, 80),
@@ -109,6 +155,10 @@ export function FixturesView({
       setCreateOpen(false);
       setP1Name('');
       setP2Name('');
+      setP1Logo('');
+      setP2Logo('');
+      setP1Photo('');
+      setP2Photo('');
       setTournamentId('');
       setTournamentName('');
       setTab('upcoming');
@@ -165,6 +215,10 @@ export function FixturesView({
     setScoreModal(fixture);
     setScore1(fixture.score1);
     setScore2(fixture.score2);
+    setEditP1Logo(fixture.player1Logo || '');
+    setEditP2Logo(fixture.player2Logo || '');
+    setEditP1Photo(fixture.player1Photo || '');
+    setEditP2Photo(fixture.player2Photo || '');
     setNextStatus(fixture.status === 'upcoming' ? 'live' : fixture.status);
   };
 
@@ -179,6 +233,10 @@ export function FixturesView({
         score1: safeS1,
         score2: safeS2,
         status: nextStatus,
+        player1Logo: editP1Logo,
+        player1Photo: editP1Photo,
+        player2Logo: editP2Logo,
+        player2Photo: editP2Photo,
         updatedAt: serverTimestamp(),
       });
       setScoreModal(null);
@@ -277,78 +335,16 @@ export function FixturesView({
             const canManage = isAdmin || (currentUser?.uid === f.creatorId && f.status !== 'finished');
             const isReminded = remindedIds.has(f.id);
             return (
-              <div key={f.id} className="lega-surface rounded-2xl overflow-hidden flex flex-col">
-                <div className="px-4 py-2.5 bg-gradient-to-r from-purple-900/50 via-blue-900/40 to-transparent border-b border-blue-500/15 flex items-center justify-between text-xs">
-                  <span className="font-bold text-purple-200">{f.game}</span>
-                  <div className="flex items-center gap-2">
-                    <span className={`font-semibold ${f.status === 'live' ? 'text-red-400' : f.status === 'finished' ? 'text-slate-300' : 'text-blue-300'}`}>
-                      {f.status === 'finished' ? 'FT' : f.status === 'live' ? 'LIVE' : 'Scheduled'}
-                    </span>
-                    {(isAdmin || currentUser?.uid === f.creatorId) && (
-                      <button
-                        type="button"
-                        onClick={() => void handleDelete(f)}
-                        className="text-slate-500 hover:text-red-400 cursor-pointer"
-                        aria-label="Delete fixture"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
+              <div key={f.id} className="lega-surface rounded-2xl p-2.5 flex flex-col gap-2.5">
+                <MatchDayPoster fixture={f} compact />
 
-                <div className="p-5 flex-1 space-y-4">
-                  <div className="grid grid-cols-3 items-center gap-3 text-center">
-                    <div className="flex flex-col items-center gap-2 min-w-0">
-                      <TeamCrest name={f.player1Team} color={f.player1Color} size="md" />
-                      <div className="min-w-0 w-full">
-                        <div className="text-sm font-bold text-white truncate">{f.player1Team}</div>
-                        <div className="text-xs text-slate-400 truncate">{f.player1Name}</div>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-col items-center gap-1">
-                      {f.status === 'upcoming' ? (
-                        <span className="font-display text-3xl font-extrabold text-slate-200">VS</span>
-                      ) : (
-                        <div className="font-mono-num text-3xl font-extrabold text-white tracking-wider">
-                          {f.score1} - {f.score2}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex flex-col items-center gap-2 min-w-0">
-                      <TeamCrest name={f.player2Team} color={f.player2Color} size="md" />
-                      <div className="min-w-0 w-full">
-                        <div className="text-sm font-bold text-white truncate">{f.player2Team}</div>
-                        <div className="text-xs text-slate-400 truncate">{f.player2Name}</div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-center gap-3 text-xs text-slate-400">
-                    <span className="inline-flex items-center gap-1">
-                      <Calendar className="h-3.5 w-3.5 text-blue-400" />
-                      {f.matchDate}
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <Clock className="h-3.5 w-3.5 text-purple-400" />
-                      {f.matchTime}
-                    </span>
-                    {f.tournamentName && (
-                      <span className="inline-flex items-center gap-1 text-amber-300 font-medium">
-                        <Trophy className="h-3.5 w-3.5" />
-                        {f.tournamentName}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex gap-2 pt-1">
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <div className="flex items-center gap-2 flex-1">
                     {f.status === 'upcoming' && (
                       <button
                         type="button"
                         onClick={() => void handleToggleReminder(f)}
-                        className={`flex-1 min-h-[42px] rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                        className={`flex-1 min-h-[40px] rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                           isReminded
                             ? 'bg-purple-600/30 border border-purple-400 text-purple-100'
                             : 'bg-blue-600 hover:bg-blue-500 text-white'
@@ -363,12 +359,22 @@ export function FixturesView({
                       <button
                         type="button"
                         onClick={() => openScoreModal(f)}
-                        className="flex-1 min-h-[42px] rounded-xl bg-[#111A42] hover:bg-[#19255C] border border-blue-500/25 text-xs font-bold text-white cursor-pointer"
+                        className="flex-1 min-h-[40px] rounded-xl bg-[#111A42] hover:bg-[#19255C] border border-blue-500/25 text-xs font-bold text-white cursor-pointer"
                       >
-                        Update Score
+                        Update Score / Picha
                       </button>
                     )}
                   </div>
+                  {(isAdmin || currentUser?.uid === f.creatorId) && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(f)}
+                      className="h-10 w-10 rounded-xl bg-[#0D1330] border border-blue-500/15 hover:border-red-500/40 text-slate-400 hover:text-red-400 flex items-center justify-center cursor-pointer shrink-0"
+                      aria-label="Delete fixture"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -392,9 +398,43 @@ export function FixturesView({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-2 p-3 rounded-xl bg-[#070B1E] border border-blue-500/15">
-                <div className="flex items-center gap-2">
-                  <TeamCrest name={p1Team} color={p1Color} size="sm" />
-                  <span className="text-xs font-bold text-blue-300">Player 1</span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <TeamCrest name={p1Team} color={p1Color} logoUrl={p1Logo} size="sm" />
+                    <span className="text-xs font-bold text-blue-300">Player 1</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <label className="px-2 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 border border-blue-400/30 text-[10px] font-semibold text-blue-100 flex items-center gap-1 cursor-pointer">
+                      {uploadingSlot === 'p1' ? <Loader2 className="h-3 w-3 animate-spin" /> : <ImagePlus className="h-3 w-3" />}
+                      Logo
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="sr-only"
+                        disabled={uploadingSlot !== null}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0] || null;
+                          e.target.value = '';
+                          void handleImageUpload(f, 'p1');
+                        }}
+                      />
+                    </label>
+                    <label className="px-2 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 border border-sky-400/30 text-[10px] font-semibold text-sky-100 flex items-center gap-1 cursor-pointer">
+                      {uploadingSlot === 'p1Photo' ? <Loader2 className="h-3 w-3 animate-spin" /> : <ImagePlus className="h-3 w-3" />}
+                      {p1Photo ? 'Picha ✓' : 'Picha'}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="sr-only"
+                        disabled={uploadingSlot !== null}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0] || null;
+                          e.target.value = '';
+                          void handleImageUpload(f, 'p1Photo');
+                        }}
+                      />
+                    </label>
+                  </div>
                 </div>
                 <input
                   type="text"
@@ -427,9 +467,43 @@ export function FixturesView({
               </div>
 
               <div className="space-y-2 p-3 rounded-xl bg-[#070B1E] border border-purple-500/15">
-                <div className="flex items-center gap-2">
-                  <TeamCrest name={p2Team} color={p2Color} size="sm" />
-                  <span className="text-xs font-bold text-purple-300">Player 2</span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <TeamCrest name={p2Team} color={p2Color} logoUrl={p2Logo} size="sm" />
+                    <span className="text-xs font-bold text-purple-300">Player 2</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <label className="px-2 py-1 rounded-lg bg-purple-600/20 hover:bg-purple-600/35 border border-purple-400/30 text-[10px] font-semibold text-purple-100 flex items-center gap-1 cursor-pointer">
+                      {uploadingSlot === 'p2' ? <Loader2 className="h-3 w-3 animate-spin" /> : <ImagePlus className="h-3 w-3" />}
+                      Logo
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="sr-only"
+                        disabled={uploadingSlot !== null}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0] || null;
+                          e.target.value = '';
+                          void handleImageUpload(f, 'p2');
+                        }}
+                      />
+                    </label>
+                    <label className="px-2 py-1 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 border border-amber-400/30 text-[10px] font-semibold text-amber-100 flex items-center gap-1 cursor-pointer">
+                      {uploadingSlot === 'p2Photo' ? <Loader2 className="h-3 w-3 animate-spin" /> : <ImagePlus className="h-3 w-3" />}
+                      {p2Photo ? 'Picha ✓' : 'Picha'}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="sr-only"
+                        disabled={uploadingSlot !== null}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0] || null;
+                          e.target.value = '';
+                          void handleImageUpload(f, 'p2Photo');
+                        }}
+                      />
+                    </label>
+                  </div>
                 </div>
                 <input
                   type="text"
@@ -543,8 +617,9 @@ export function FixturesView({
             </div>
 
             <div className="grid grid-cols-3 items-center gap-3 text-center">
-              <div>
-                <div className="text-xs font-semibold text-white truncate mb-2">{scoreModal.player1Team}</div>
+              <div className="flex flex-col items-center gap-1.5">
+                <TeamCrest name={scoreModal.player1Team} color={scoreModal.player1Color} logoUrl={editP1Logo} size="sm" />
+                <div className="text-xs font-semibold text-white truncate max-w-full">{scoreModal.player1Team}</div>
                 <input
                   type="number"
                   min={0}
@@ -553,10 +628,39 @@ export function FixturesView({
                   onChange={(e) => setScore1(Number(e.target.value))}
                   className="w-full h-14 rounded-xl bg-[#070B1E] border border-blue-500/30 text-center font-mono-num text-2xl font-bold text-white"
                 />
+                <div className="flex items-center gap-2">
+                  <label className="text-[10px] text-blue-300 hover:text-white cursor-pointer inline-flex items-center gap-1">
+                    <ImagePlus className="h-3 w-3" /> Logo
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="sr-only"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] || null;
+                        e.target.value = '';
+                        void handleImageUpload(f, 'p1', true);
+                      }}
+                    />
+                  </label>
+                  <label className="text-[10px] text-sky-300 hover:text-white cursor-pointer inline-flex items-center gap-1">
+                    <ImagePlus className="h-3 w-3" /> {editP1Photo ? 'Picha ✓' : 'Picha'}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="sr-only"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] || null;
+                        e.target.value = '';
+                        void handleImageUpload(f, 'p1Photo', true);
+                      }}
+                    />
+                  </label>
+                </div>
               </div>
-              <span className="font-display text-2xl font-bold text-slate-400 pt-5">-</span>
-              <div>
-                <div className="text-xs font-semibold text-white truncate mb-2">{scoreModal.player2Team}</div>
+              <span className="font-display text-2xl font-bold text-slate-400 pt-2">-</span>
+              <div className="flex flex-col items-center gap-1.5">
+                <TeamCrest name={scoreModal.player2Team} color={scoreModal.player2Color} logoUrl={editP2Logo} size="sm" />
+                <div className="text-xs font-semibold text-white truncate max-w-full">{scoreModal.player2Team}</div>
                 <input
                   type="number"
                   min={0}
@@ -565,6 +669,34 @@ export function FixturesView({
                   onChange={(e) => setScore2(Number(e.target.value))}
                   className="w-full h-14 rounded-xl bg-[#070B1E] border border-purple-500/30 text-center font-mono-num text-2xl font-bold text-white"
                 />
+                <div className="flex items-center gap-2">
+                  <label className="text-[10px] text-purple-300 hover:text-white cursor-pointer inline-flex items-center gap-1">
+                    <ImagePlus className="h-3 w-3" /> Logo
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="sr-only"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] || null;
+                        e.target.value = '';
+                        void handleImageUpload(f, 'p2', true);
+                      }}
+                    />
+                  </label>
+                  <label className="text-[10px] text-amber-300 hover:text-white cursor-pointer inline-flex items-center gap-1">
+                    <ImagePlus className="h-3 w-3" /> {editP2Photo ? 'Picha ✓' : 'Picha'}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="sr-only"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] || null;
+                        e.target.value = '';
+                        void handleImageUpload(f, 'p2Photo', true);
+                      }}
+                    />
+                  </label>
+                </div>
               </div>
             </div>
 

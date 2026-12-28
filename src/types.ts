@@ -2,7 +2,7 @@ import type { Timestamp } from 'firebase/firestore';
 
 export type GameTitle = 'eFootball' | 'EA SPORTS FC' | 'FC Mobile' | 'FIFA Mods' | 'Other';
 export type StreamPrivacy = 'public' | 'followers' | 'private';
-export type AppTab = 'home' | 'live' | 'fixtures' | 'tournaments' | 'create' | 'profile' | 'admin';
+export type AppTab = 'home' | 'live' | 'fixtures' | 'odds' | 'tournaments' | 'create' | 'assistant' | 'profile' | 'admin';
 
 export const GAME_TITLES: GameTitle[] = [
   'eFootball',
@@ -88,9 +88,13 @@ export interface FixtureDoc {
   player1Name: string;
   player1Team: string;
   player1Color: string;
+  player1Logo?: string;
+  player1Photo?: string;
   player2Name: string;
   player2Team: string;
   player2Color: string;
+  player2Logo?: string;
+  player2Photo?: string;
   game: GameTitle;
   tournamentId: string;
   tournamentName: string;
@@ -99,6 +103,9 @@ export interface FixtureDoc {
   status: 'upcoming' | 'live' | 'finished';
   score1: number;
   score2: number;
+  odds1?: string;
+  oddsX?: string;
+  odds2?: string;
   remindersCount: number;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
@@ -127,6 +134,7 @@ export interface TournamentRegistrationDoc {
   userId: string;
   displayName: string;
   teamName: string;
+  teamLogo?: string;
   played: number;
   won: number;
   drawn: number;

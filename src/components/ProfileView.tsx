@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { doc, getDoc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import {
   Bell,
+  Camera,
+  Loader2,
   LogIn,
   LogOut,
   Radio,
@@ -13,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
-import { clipText, formatCompactCount, sanitizeUsername } from '../lib/validation.ts';
+import { clipText, formatCompactCount, sanitizeUsername, uploadMediaFile } from '../lib/validation.ts';
 import {
   GAME_TITLES,
   type AppTab,
@@ -71,6 +73,8 @@ export function ProfileView({
   const [username, setUsername] = useState(currentUser?.username || '');
   const [bio, setBio] = useState(currentUser?.bio || '');
   const [favoriteGame, setFavoriteGame] = useState<GameTitle>(currentUser?.favoriteGame || 'EA SPORTS FC');
+  const [photoURL, setPhotoURL] = useState(currentUser?.photoURL || '');
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // Private preferences state
@@ -84,6 +88,7 @@ export function ProfileView({
     setUsername(currentUser.username);
     setBio(currentUser.bio);
     setFavoriteGame(currentUser.favoriteGame);
+    setPhotoURL(currentUser.photoURL);
   }, [currentUser]);
 
   useEffect(() => {
@@ -133,6 +138,36 @@ export function ProfileView({
   );
   const isFollowing = followingIds.has(profile.uid);
 
+  const handlePhotoUpload = async (file: File | null, saveImmediately = false) => {
+    if (!file || !currentUser) return;
+    if (!file.type.startsWith('image/')) {
+      onToast('Chagua picha (PNG, JPG, WebP, au GIF).', 'error');
+      return;
+    }
+    setUploadingPhoto(true);
+    try {
+      const uploaded = await uploadMediaFile(file);
+      setPhotoURL(uploaded.url);
+      if (saveImmediately) {
+        await updateDoc(doc(db, 'users', currentUser.uid), {
+          photoURL: uploaded.url,
+          updatedAt: serverTimestamp(),
+        });
+        onUserUpdated({
+          ...currentUser,
+          photoURL: uploaded.url,
+        });
+        onToast('Picha ya profile imehifadhiwa!', 'success');
+      } else {
+        onToast('Picha imepakiwa. Bonyeza Save Changes.', 'info');
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Imeshindikana kupakia picha.', 'error');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser) return;
@@ -143,6 +178,7 @@ export function ProfileView({
         username: sanitizeUsername(username || currentUser.username),
         bio: clipText(bio, 240),
         favoriteGame,
+        photoURL: photoURL || currentUser.photoURL,
         updatedAt: serverTimestamp(),
       };
       await updateDoc(doc(db, 'users', currentUser.uid), next);
@@ -152,6 +188,7 @@ export function ProfileView({
         username: next.username,
         bio: next.bio,
         favoriteGame: next.favoriteGame,
+        photoURL: next.photoURL,
       });
       setEditOpen(false);
       onToast('Profile updated!', 'success');
@@ -212,7 +249,7 @@ export function ProfileView({
         </div>
 
         <div className="flex flex-col items-center text-center gap-3">
-          <div className="p-1 rounded-full bg-gradient-to-tr from-blue-500 via-purple-500 to-amber-400">
+          <div className="relative p-1 rounded-full bg-gradient-to-tr from-blue-500 via-purple-500 to-amber-400">
             <UserAvatar
               src={profile.photoURL}
               name={profile.displayName}
@@ -220,6 +257,29 @@ export function ProfileView({
               isLive={profile.isLive}
               size="xl"
             />
+            {isOwnProfile && (
+              <label
+                title="Weka picha kutoka kwenye simu"
+                className="absolute bottom-0 right-0 h-9 w-9 rounded-full bg-blue-600 hover:bg-blue-500 border-2 border-[#06091A] flex items-center justify-center text-white cursor-pointer shadow-lg"
+              >
+                {uploadingPhoto ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Camera className="h-4 w-4" />
+                )}
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="sr-only"
+                  disabled={uploadingPhoto}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] || null;
+                    e.target.value = '';
+                    void handlePhotoUpload(f, true);
+                  }}
+                />
+              </label>
+            )}
           </div>
           <div>
             <h2 className="font-display text-3xl font-extrabold text-white">{profile.displayName}</h2>
@@ -462,6 +522,28 @@ export function ProfileView({
               <button type="button" onClick={() => setEditOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
                 <X className="h-5 w-5" />
               </button>
+            </div>
+            <div className="flex items-center gap-3 rounded-xl bg-[#070B1E] border border-blue-500/20 p-3">
+              <UserAvatar src={photoURL || currentUser?.photoURL} name={displayName || currentUser?.displayName || 'Player'} size="md" />
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-semibold text-white">Picha ya Profile</div>
+                <div className="text-[11px] text-slate-400">Chagua picha moja kwa moja kutoka kwenye simu yako.</div>
+              </div>
+              <label className="min-h-[38px] px-3 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 border border-blue-400/40 text-xs font-semibold text-blue-100 flex items-center gap-1.5 cursor-pointer shrink-0">
+                {uploadingPhoto ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Camera className="h-3.5 w-3.5" />}
+                {uploadingPhoto ? 'Uploading...' : 'Chagua Picha'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="sr-only"
+                  disabled={uploadingPhoto}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] || null;
+                    e.target.value = '';
+                    void handlePhotoUpload(f, false);
+                  }}
+                />
+              </label>
             </div>
             <input
               type="text"

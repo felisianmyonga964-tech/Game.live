@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
@@ -11,7 +12,10 @@ dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
 const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
+const DATA_DIR = path.resolve(process.cwd(), '.data');
+const ADMIN_AUTH_FILE = path.resolve(DATA_DIR, 'admin-auth.json');
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+fs.mkdirSync(DATA_DIR, { recursive: true });
 
 type StreamPrivacy = 'public' | 'followers' | 'private';
 
@@ -108,6 +112,79 @@ function timingSafeMatch(candidate: string, expectedHash: string): boolean {
   return crypto.timingSafeEqual(candidateHash, expectedBuf);
 }
 
+interface StoredAdminPasscode {
+  salt: string;
+  hash: string;
+  updatedAt: number;
+}
+
+const adminSessions = new Map<string, number>();
+const adminAttemptWindows = new Map<string, { count: number; resetAt: number }>();
+const ADMIN_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
+const ADMIN_MAX_ATTEMPTS = 8;
+const ADMIN_WINDOW_MS = 10 * 60 * 1000;
+
+function readStoredAdminPasscode(): StoredAdminPasscode | null {
+  try {
+    if (!fs.existsSync(ADMIN_AUTH_FILE)) return null;
+    const raw = fs.readFileSync(ADMIN_AUTH_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<StoredAdminPasscode>;
+    if (typeof parsed.salt === 'string' && typeof parsed.hash === 'string') {
+      return { salt: parsed.salt, hash: parsed.hash, updatedAt: Number(parsed.updatedAt) || 0 };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function hashPasscodeScrypt(passcode: string, saltHex?: string): { salt: string; hash: string } {
+  const salt = saltHex || crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(passcode, salt, 64).toString('hex');
+  return { salt, hash: derived };
+}
+
+function verifyPasscodeConstantTime(candidate: string, salt: string, expectedHex: string): boolean {
+  const candidateBuf = crypto.scryptSync(candidate, salt, 64);
+  const expectedBuf = Buffer.from(expectedHex, 'hex');
+  if (candidateBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(candidateBuf, expectedBuf);
+}
+
+function isRateLimited(ipKey: string): boolean {
+  const now = Date.now();
+  const entry = adminAttemptWindows.get(ipKey);
+  if (!entry || entry.resetAt <= now) {
+    adminAttemptWindows.set(ipKey, { count: 1, resetAt: now + ADMIN_WINDOW_MS });
+    return false;
+  }
+  entry.count += 1;
+  return entry.count > ADMIN_MAX_ATTEMPTS;
+}
+
+function issueAdminSession(): { token: string; expiresAt: number } {
+  const now = Date.now();
+  for (const [k, exp] of adminSessions.entries()) {
+    if (exp <= now) adminSessions.delete(k);
+  }
+  const token = crypto.randomBytes(32).toString('hex');
+  const expiresAt = now + ADMIN_SESSION_TTL_MS;
+  adminSessions.set(token, expiresAt);
+  return { token, expiresAt };
+}
+
+function hasValidAdminSession(req: express.Request): boolean {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) return false;
+  const token = authHeader.slice(7).trim();
+  const exp = adminSessions.get(token);
+  if (!exp || exp <= Date.now()) {
+    if (token) adminSessions.delete(token);
+    return false;
+  }
+  return true;
+}
+
 function sanitizeText(input: unknown, maxLen: number): string {
   if (typeof input !== 'string') return '';
   return input.trim().slice(0, maxLen);
@@ -152,6 +229,68 @@ function hasValidMagicBytes(buf: Buffer, mimeType: string): boolean {
 
 const peers = new Map<string, PeerClient>();
 const rooms = new Map<string, LiveRoom>();
+
+// Server-side Gemini AI helper (strictly uses process.env.GEMINI_API_KEY)
+let cachedAiClient: GoogleGenAI | null = null;
+function getAiClient(): GoogleGenAI | null {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  if (!cachedAiClient) {
+    cachedAiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return cachedAiClient;
+}
+
+const aiRateWindows = new Map<string, { count: number; resetAt: number }>();
+const AI_MAX_PER_WINDOW = 25;
+const AI_WINDOW_MS = 60 * 1000;
+
+function isAiRateLimited(ipKey: string): boolean {
+  const now = Date.now();
+  const entry = aiRateWindows.get(ipKey);
+  if (!entry || entry.resetAt <= now) {
+    aiRateWindows.set(ipKey, { count: 1, resetAt: now + AI_WINDOW_MS });
+    return false;
+  }
+  entry.count += 1;
+  return entry.count > AI_MAX_PER_WINDOW;
+}
+
+const AI_LANGUAGES = new Set([
+  'Kiswahili',
+  'English',
+  'Français',
+  'Español',
+  'Português',
+  'العربية',
+  'Auto',
+]);
+
+const AI_TONES = new Set(['Hype Gaming', 'Kirafiki', 'Kitaalamu', 'Rasmi', 'Friendly', 'Professional', 'Formal']);
+
+const AI_EDIT_ACTIONS: Record<string, string> = {
+  proofread: 'Fix spelling, grammar, punctuation, and clarity while keeping the exact meaning and voice.',
+  rewrite: 'Rewrite the text so it reads smoothly, naturally, and engagingly.',
+  translate: 'Translate the text accurately and naturally into the target language.',
+  shorten: 'Make the text concise and punchy while keeping the key message.',
+  expand: 'Expand the text with richer detail and smooth flow while staying faithful to the original idea.',
+  caption: 'Turn this into an energetic football-gaming social media post or match day caption with clean formatting.',
+};
+
+function mapAiErrorStatus(err: unknown): { status: number; message: string } {
+  const raw = err instanceof Error ? err.message : String(err);
+  const lower = raw.toLowerCase();
+  if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota')) {
+    return { status: 429, message: 'AI quota reached. Please wait a moment and try again.' };
+  }
+  if (lower.includes('403') || lower.includes('permission_denied') || lower.includes('api_key_invalid')) {
+    return { status: 403, message: 'AI service key is invalid or not configured in Settings > Secrets.' };
+  }
+  return { status: 502, message: 'AI service could not complete the request. Please try again.' };
+}
 
 function toPublicRoom(room: LiveRoom): PublicRoomSummary {
   return {
@@ -290,6 +429,235 @@ async function startServer(): Promise<void> {
       });
     }
     res.json({ iceServers });
+  });
+
+  app.get('/api/admin/status', (req, res) => {
+    const viaEnv = Boolean((process.env.ADMIN_PASSCODE || '').trim());
+    const stored = readStoredAdminPasscode();
+    res.json({
+      configured: viaEnv || Boolean(stored),
+      viaEnv,
+      claimed: Boolean(stored),
+      unlocked: hasValidAdminSession(req),
+    });
+  });
+
+  app.post('/api/admin/setup', express.json({ limit: '4kb' }), (req, res) => {
+    const viaEnv = (process.env.ADMIN_PASSCODE || '').trim();
+    if (viaEnv) {
+      res.status(409).json({ error: 'Admin passcode is managed by environment secret.' });
+      return;
+    }
+    if (readStoredAdminPasscode()) {
+      res.status(409).json({ error: 'Admin passcode has already been set. Please unlock with it.' });
+      return;
+    }
+    const body = req.body as { passcode?: unknown };
+    const passcode = typeof body?.passcode === 'string' ? body.passcode.trim() : '';
+    if (passcode.length < 4 || passcode.length > 64) {
+      res.status(400).json({ error: 'Passcode must be between 4 and 64 characters.' });
+      return;
+    }
+    const { salt, hash } = hashPasscodeScrypt(passcode);
+    const payload: StoredAdminPasscode = { salt, hash, updatedAt: Date.now() };
+    fs.writeFileSync(ADMIN_AUTH_FILE, JSON.stringify(payload, null, 2), { mode: 0o600 });
+    const session = issueAdminSession();
+    res.status(201).json({ unlocked: true, ...session });
+  });
+
+  app.post('/api/admin/verify', express.json({ limit: '4kb' }), (req, res) => {
+    const ipKey = req.ip || 'unknown';
+    if (isRateLimited(ipKey)) {
+      res.status(429).json({ error: 'Too many passcode attempts. Try again in a few minutes.' });
+      return;
+    }
+    const body = req.body as { passcode?: unknown };
+    const candidate = typeof body?.passcode === 'string' ? body.passcode.trim() : '';
+    if (!candidate) {
+      res.status(400).json({ error: 'Enter the admin passcode.' });
+      return;
+    }
+
+    const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
+    let ok = false;
+    if (envPasscode) {
+      ok = timingSafeMatch(candidate, hashSecret(envPasscode));
+    } else {
+      const stored = readStoredAdminPasscode();
+      if (!stored) {
+        res.status(409).json({ error: 'No admin passcode configured yet. Set one up first.' });
+        return;
+      }
+      ok = verifyPasscodeConstantTime(candidate, stored.salt, stored.hash);
+    }
+
+    if (!ok) {
+      res.status(401).json({ error: 'Incorrect admin passcode.' });
+      return;
+    }
+
+    adminAttemptWindows.delete(ipKey);
+    const session = issueAdminSession();
+    res.json({ unlocked: true, ...session });
+  });
+
+  app.post('/api/admin/lock', (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      if (token) adminSessions.delete(token);
+    }
+    res.json({ unlocked: false });
+  });
+
+  app.post('/api/ai/edit', express.json({ limit: '32kb' }), async (req, res) => {
+    const ipKey = req.ip || 'unknown';
+    if (isAiRateLimited(ipKey)) {
+      res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
+      return;
+    }
+
+    const ai = getAiClient();
+    if (!ai) {
+      res.status(503).json({ error: 'AI service is not configured yet on this server.' });
+      return;
+    }
+
+    const body = req.body as {
+      text?: unknown;
+      action?: unknown;
+      targetLanguage?: unknown;
+      tone?: unknown;
+    };
+
+    const text = sanitizeText(body?.text, 4000);
+    if (!text) {
+      res.status(400).json({ error: 'Enter text to edit or translate.' });
+      return;
+    }
+
+    const actionKey = typeof body?.action === 'string' ? body.action.trim().toLowerCase() : 'proofread';
+    const actionGuide = AI_EDIT_ACTIONS[actionKey] || AI_EDIT_ACTIONS.proofread;
+
+    const rawLang = typeof body?.targetLanguage === 'string' ? body.targetLanguage.trim() : 'Kiswahili';
+    const targetLanguage = AI_LANGUAGES.has(rawLang) ? rawLang : 'Kiswahili';
+
+    const rawTone = typeof body?.tone === 'string' ? body.tone.trim() : 'Kirafiki';
+    const tone = AI_TONES.has(rawTone) ? rawTone : 'Kirafiki';
+
+    const languageRule =
+      targetLanguage === 'Auto'
+        ? 'Keep the same language as the input text.'
+        : `Write the final edited text strictly in ${targetLanguage}.`;
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: text,
+        system_instruction: `You are LEGA AI, an expert multilingual text editor and translator for the LEGA GAMING LIVE football gaming community.
+Task: ${actionGuide}
+Language: ${languageRule}
+Tone: ${tone}.
+Output rule: Return ONLY the final edited or translated text with no extra preamble, notes, or quotes.`,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      });
+
+      const result = (interaction.output_text || '').trim();
+      if (!result) {
+        res.status(502).json({ error: 'AI returned an empty response. Please try again.' });
+        return;
+      }
+
+      res.json({ result });
+    } catch (err) {
+      console.error('AI edit error:', err);
+      const mapped = mapAiErrorStatus(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  app.post('/api/ai/chat', express.json({ limit: '64kb' }), async (req, res) => {
+    const ipKey = req.ip || 'unknown';
+    if (isAiRateLimited(ipKey)) {
+      res.status(429).json({ error: 'Too many messages. Please wait a moment.' });
+      return;
+    }
+
+    const ai = getAiClient();
+    if (!ai) {
+      res.status(503).json({ error: 'AI assistant is not configured yet on this server.' });
+      return;
+    }
+
+    const body = req.body as {
+      messages?: unknown;
+      language?: unknown;
+    };
+
+    const rawLang = typeof body?.language === 'string' ? body.language.trim() : 'Kiswahili';
+    const language = AI_LANGUAGES.has(rawLang) ? rawLang : 'Kiswahili';
+
+    if (!Array.isArray(body?.messages) || body.messages.length === 0) {
+      res.status(400).json({ error: 'Send a message to start chatting.' });
+      return;
+    }
+
+    const sanitizedTurns = body.messages
+      .slice(-20)
+      .map((item) => {
+        if (!item || typeof item !== 'object') return null;
+        const rec = item as { role?: unknown; text?: unknown };
+        const role = rec.role === 'model' ? 'model' : 'user';
+        const text = sanitizeText(rec.text, 2000);
+        if (!text) return null;
+        return { role, text };
+      })
+      .filter((item): item is { role: 'user' | 'model'; text: string } => item !== null);
+
+    if (sanitizedTurns.length === 0) {
+      res.status(400).json({ error: 'Message text cannot be empty.' });
+      return;
+    }
+
+    const inputSteps = sanitizedTurns.map((turn) =>
+      turn.role === 'user'
+        ? { type: 'user_input' as const, content: [{ type: 'text' as const, text: turn.text }] }
+        : { type: 'model_output' as const, content: [{ type: 'text' as const, text: turn.text }] },
+    );
+
+    const languageInstruction =
+      language === 'Auto'
+        ? 'Reply naturally in the exact language the user writes in.'
+        : `Reply clearly in ${language} unless the user explicitly asks to translate into another language.`;
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: inputSteps,
+        system_instruction: `You are LEGA AI, a friendly, sharp assistant inside LEGA GAMING LIVE (a football gaming community for eFootball, EA SPORTS FC, FC Mobile, and FIFA Mods).
+You help users:
+- Edit, proofread, shorten, rewrite, and translate text (posts, captions, bios, messages, match announcements, league rules).
+- Draft hype Match Day announcements, tournament descriptions, and team names.
+- Give practical football gaming tips and explain how to use LEGA GAMING LIVE features (Go Live screen sharing, Match Day Board, Fixtures, Editable League Tables, Posts, Profile photo uploads).
+${languageInstruction}
+Keep responses clear, helpful, and concise.`,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      });
+
+      const reply = (interaction.output_text || '').trim();
+      if (!reply) {
+        res.status(502).json({ error: 'AI returned an empty reply. Please try again.' });
+        return;
+      }
+
+      res.json({ reply });
+    } catch (err) {
+      console.error('AI chat error:', err);
+      const mapped = mapAiErrorStatus(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
   });
 
   app.post('/api/uploads', express.json({ limit: '28mb' }), (req, res) => {

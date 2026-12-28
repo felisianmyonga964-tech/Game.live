@@ -74,16 +74,38 @@ export function LegaHeroCrest() {
 export function TeamCrest({
   name,
   color = '#2563EB',
+  logoUrl,
   size = 'md',
 }: {
   name: string;
   color?: string;
+  logoUrl?: string;
   size?: 'sm' | 'md' | 'lg';
 }) {
+  const [failed, setFailed] = useState(false);
+  const safeLogo = sanitizeUrl(logoUrl);
   const dims = size === 'sm' ? 'h-9 w-9 text-[11px]' : size === 'lg' ? 'h-16 w-16 text-base' : 'h-12 w-12 text-xs';
   const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(color) ? color : '#2563EB';
   const abbr = teamInitials(name);
   const isLight = safeColor.toLowerCase() === '#f8fafc' || safeColor.toLowerCase() === '#ffffff';
+
+  if (safeLogo && !failed) {
+    return (
+      <div
+        className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#070B1E] border border-blue-400/30 p-0.5 shadow-md ${dims}`}
+        title={name}
+      >
+        <img
+          src={safeLogo}
+          alt={name}
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+          className="h-full w-full object-contain rounded-lg"
+        />
+      </div>
+    );
+  }
+
   return (
     <div className={`relative inline-flex shrink-0 items-center justify-center ${dims}`} title={name}>
       <svg viewBox="0 0 64 72" className="h-full w-full drop-shadow-md" aria-hidden="true">

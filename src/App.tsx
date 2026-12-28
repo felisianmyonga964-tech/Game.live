@@ -23,17 +23,21 @@ import {
   PlusSquare,
   Radio,
   Shield,
+  Sparkles,
+  TrendingUp,
   Trophy,
   User,
   X,
 } from 'lucide-react';
 import { AdminView } from './components/AdminView.tsx';
+import { AiAssistantView } from './components/AiAssistantView.tsx';
 import { LegaLogo, UserAvatar } from './components/BrandMark.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { FeedView } from './components/FeedView.tsx';
 import { FixturesView } from './components/FixturesView.tsx';
 import { HomeView } from './components/HomeView.tsx';
 import { LiveStudio } from './components/LiveStudio.tsx';
+import { OddsView } from './components/OddsView.tsx';
 import { ProfileView } from './components/ProfileView.tsx';
 import { TournamentsView } from './components/TournamentsView.tsx';
 import {
@@ -418,8 +422,10 @@ function LegaApp() {
     { id: 'home', label: 'Home', icon: Home },
     { id: 'live', label: 'LIVE', icon: Radio },
     { id: 'fixtures', label: 'Fixtures', icon: Calendar },
+    { id: 'odds', label: 'Odds', icon: TrendingUp },
     { id: 'tournaments', label: 'Tournaments', icon: Trophy },
     { id: 'create', label: 'Create Post', icon: PlusSquare },
+    { id: 'assistant', label: 'AI Chat', icon: Sparkles },
     { id: 'profile', label: 'Profile', icon: User },
   ];
 
@@ -427,6 +433,7 @@ function LegaApp() {
     { id: 'home', label: 'Home', icon: Home },
     { id: 'live', label: 'LIVE', icon: Radio },
     { id: 'fixtures', label: 'Fixtures', icon: Calendar },
+    { id: 'odds', label: 'Odds', icon: TrendingUp },
     { id: 'create', label: 'Post', icon: PlusSquare },
     { id: 'profile', label: 'Profile', icon: User },
   ];
@@ -541,14 +548,31 @@ function LegaApp() {
               {activeTab === 'home' && 'Home'}
               {activeTab === 'live' && 'LIVE Screen Streams'}
               {activeTab === 'fixtures' && 'Match Day Fixtures'}
+              {activeTab === 'odds' && 'Match Day Odds'}
               {activeTab === 'tournaments' && 'Tournaments'}
               {activeTab === 'create' && 'Feed & Create Post'}
+              {activeTab === 'assistant' && 'AI Chat Msaidizi'}
               {activeTab === 'profile' && 'Profile'}
               {activeTab === 'admin' && 'Admin Dashboard'}
             </span>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate('assistant')}
+              className={`h-10 px-3 rounded-xl border flex items-center gap-1.5 text-xs font-bold cursor-pointer transition-colors ${
+                activeTab === 'assistant'
+                  ? 'bg-gradient-to-r from-blue-600 to-purple-600 border-purple-400 text-white'
+                  : 'bg-[#0D1330] border-purple-500/30 text-purple-200 hover:border-purple-400 hover:text-white'
+              }`}
+              aria-label="Open AI Text Editor and Chat Assistant"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">AI Chat</span>
+              <span className="sm:hidden">AI</span>
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -671,6 +695,14 @@ function LegaApp() {
             />
           )}
 
+          {activeTab === 'odds' && (
+            <OddsView
+              isAdmin={isAdmin}
+              fixtures={fixtures}
+              onNavigate={navigate}
+            />
+          )}
+
           {activeTab === 'tournaments' && (
             <TournamentsView
               currentUser={currentUser}
@@ -694,6 +726,8 @@ function LegaApp() {
               onToast={pushToast}
             />
           )}
+
+          {activeTab === 'assistant' && <AiAssistantView section="chat-only" onToast={pushToast} />}
 
           {activeTab === 'profile' && (
             <ProfileView
@@ -728,10 +762,10 @@ function LegaApp() {
         </main>
       </div>
 
-      {/* Mobile Fixed Bottom Navigation (Home, LIVE, Fixtures, Post, Profile) */}
+      {/* Mobile Fixed Bottom Navigation (Home, LIVE, Fixtures, Odds, Post, Profile) */}
       <nav
         aria-label="Bottom navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-[#080D24]/95 backdrop-blur-md border-t border-blue-500/20 grid grid-cols-5 h-16 pb-safe"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-[#080D24]/95 backdrop-blur-md border-t border-blue-500/20 grid grid-cols-6 h-16 pb-safe"
       >
         {bottomNavItems.map((item) => {
           const Icon = item.icon;

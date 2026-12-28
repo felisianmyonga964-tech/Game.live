@@ -76,3 +76,9 @@ APK yako itapatikana kwenye:
 ## Kidokezo Muhimu Kuhusu Mtandao wa Simu (4G/5G)
 - Kwenye Wi-Fi moja au mitandao ya kawaida, WebRTC STUN inafanya kazi moja kwa moja.
 - Kwa watazamaji walio kwenye mitandao migumu ya simu (NAT kali), weka **TURN server** kwenye Secrets za server yako (`TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL`). App hii ya Flutter inasoma moja kwa moja kutoka `/api/ice-servers`.
+
+## Faili Zinazokosekana / Hatua za Kuongeza Firebase Moja kwa Moja Kwenye APK
+- Faili la `flutter-companion/android/app/google-services.json` halipo bado — pakua kutoka Firebase Console kwa project `hazel-scanner-13zd3` kisha liweke hapo ikiwa unataka Firebase Auth & Firestore zifanye kazi moja kwa moja ndani ya APK.
+- Picha za **profile**, **logo za timu**, na **posts** tayari zinapakiwa moja kwa moja kutoka kwenye simu kwenda `/api/uploads` ya server yako.
+- Kwa **Admin Passcode**, usiweke nenosiri wazi ndani ya code. Weka siri yako kwenye **Settings -> Secrets** kama `ADMIN_PASSCODE`, au liweke mara ya kwanza unapofungua skrini ya Admin Dashboard / League Table Unlock.
+
