@@ -1,0 +1,276 @@
+{
+  "entities": {
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Public gaming profile without PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 2, "maxLength": 32, "pattern": "^[a-zA-Z0-9_]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "bio": { "type": "string", "maxLength": 240 },
+        "favoriteGame": { "type": "string", "enum": ["eFootball", "EA SPORTS FC", "FC Mobile", "FIFA Mods", "Other"] },
+        "isVerified": { "type": "boolean" },
+        "isLive": { "type": "boolean" },
+        "currentStreamId": { "type": "string", "maxLength": 128 },
+        "postsCount": { "type": "integer" },
+        "followersCount": { "type": "integer" },
+        "followingCount": { "type": "integer" },
+        "wins": { "type": "integer" },
+        "draws": { "type": "integer" },
+        "losses": { "type": "integer" },
+        "role": { "type": "string", "enum": ["user", "admin"] },
+        "isBanned": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "displayName", "photoURL", "bio", "favoriteGame", "isVerified", "isLive", "currentStreamId", "postsCount", "followersCount", "followingCount", "wins", "draws", "losses", "role", "isBanned", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Private user account data and preferences isolated from public profiles.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "notificationsEnabled": { "type": "boolean" },
+        "defaultStreamPrivacy": { "type": "string", "enum": ["public", "followers", "private"] },
+        "allowInvites": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "notificationsEnabled", "defaultStreamPrivacy", "allowInvites", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted administrator membership doc.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedAt"]
+    },
+    "Follow": {
+      "title": "Follow",
+      "description": "Follower relationship edge.",
+      "type": "object",
+      "properties": {
+        "followerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "followingId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["followerId", "followingId", "createdAt"]
+    },
+    "Stream": {
+      "title": "Stream",
+      "description": "Real-time WebRTC live broadcast metadata.",
+      "type": "object",
+      "properties": {
+        "hostId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "hostPhoto": { "type": "string", "maxLength": 500 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "game": { "type": "string", "enum": ["eFootball", "EA SPORTS FC", "FC Mobile", "FIFA Mods", "Other"] },
+        "privacy": { "type": "string", "enum": ["public", "followers", "private"] },
+        "allowChat": { "type": "boolean" },
+        "allowAudio": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["live", "ended"] },
+        "viewerCount": { "type": "integer" },
+        "likesCount": { "type": "integer" },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "endedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hostId", "hostName", "hostPhoto", "title", "game", "privacy", "allowChat", "allowAudio", "status", "viewerCount", "likesCount", "startedAt", "updatedAt"]
+    },
+    "StreamSecret": {
+      "title": "StreamSecret",
+      "description": "Private invite code for restricted broadcasts.",
+      "type": "object",
+      "properties": {
+        "hostId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "inviteCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hostId", "inviteCode", "updatedAt"]
+    },
+    "Fixture": {
+      "title": "Fixture",
+      "description": "Match day fixture or final result.",
+      "type": "object",
+      "properties": {
+        "creatorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "player1Name": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "player1Team": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "player1Color": { "type": "string", "maxLength": 20 },
+        "player2Name": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "player2Team": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "player2Color": { "type": "string", "maxLength": 20 },
+        "game": { "type": "string", "enum": ["eFootball", "EA SPORTS FC", "FC Mobile", "FIFA Mods", "Other"] },
+        "tournamentId": { "type": "string", "maxLength": 128 },
+        "tournamentName": { "type": "string", "maxLength": 80 },
+        "matchDate": { "type": "string", "maxLength": 20 },
+        "matchTime": { "type": "string", "maxLength": 10 },
+        "status": { "type": "string", "enum": ["upcoming", "live", "finished"] },
+        "score1": { "type": "integer" },
+        "score2": { "type": "integer" },
+        "remindersCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["creatorId", "player1Name", "player1Team", "player1Color", "player2Name", "player2Team", "player2Color", "game", "tournamentId", "tournamentName", "matchDate", "matchTime", "status", "score1", "score2", "remindersCount", "createdAt", "updatedAt"]
+    },
+    "FixtureReminder": {
+      "title": "FixtureReminder",
+      "description": "User reminder subscription for a match fixture.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "createdAt"]
+    },
+    "Tournament": {
+      "title": "Tournament",
+      "description": "Football gaming tournament with registrations and standings.",
+      "type": "object",
+      "properties": {
+        "creatorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "game": { "type": "string", "enum": ["eFootball", "EA SPORTS FC", "FC Mobile", "FIFA Mods", "Other"] },
+        "format": { "type": "string", "enum": ["league", "knockout"] },
+        "entryFee": { "type": "string", "maxLength": 40 },
+        "maxPlayers": { "type": "integer" },
+        "playersCount": { "type": "integer" },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["upcoming", "ongoing", "completed"] },
+        "winnerName": { "type": "string", "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["creatorId", "title", "game", "format", "entryFee", "maxPlayers", "playersCount", "startDate", "endDate", "status", "winnerName", "description", "createdAt", "updatedAt"]
+    },
+    "TournamentRegistration": {
+      "title": "TournamentRegistration",
+      "description": "Registered player row and standings record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "teamName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "played": { "type": "integer" },
+        "won": { "type": "integer" },
+        "drawn": { "type": "integer" },
+        "lost": { "type": "integer" },
+        "goalsFor": { "type": "integer" },
+        "goalsAgainst": { "type": "integer" },
+        "points": { "type": "integer" },
+        "registeredAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "teamName", "played", "won", "drawn", "lost", "goalsFor", "goalsAgainst", "points", "registeredAt", "updatedAt"]
+    },
+    "Post": {
+      "title": "Post",
+      "description": "Social feed post or match highlight.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "authorPhoto": { "type": "string", "maxLength": 500 },
+        "authorVerified": { "type": "boolean" },
+        "content": { "type": "string", "maxLength": 1200 },
+        "game": { "type": "string", "enum": ["eFootball", "EA SPORTS FC", "FC Mobile", "FIFA Mods", "Other"] },
+        "mediaUrl": { "type": "string", "maxLength": 500 },
+        "mediaType": { "type": "string", "enum": ["none", "image", "video"] },
+        "visibility": { "type": "string", "enum": ["public", "followers"] },
+        "matchSummary": { "type": "string", "maxLength": 120 },
+        "likesCount": { "type": "integer" },
+        "commentsCount": { "type": "integer" },
+        "sharesCount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "hidden"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "authorPhoto", "authorVerified", "content", "game", "mediaUrl", "mediaType", "visibility", "matchSummary", "likesCount", "commentsCount", "sharesCount", "status", "createdAt", "updatedAt"]
+    },
+    "PostLike": {
+      "title": "PostLike",
+      "description": "Like marker on a social post.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "createdAt"]
+    },
+    "PostComment": {
+      "title": "PostComment",
+      "description": "Comment on a social feed post.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "authorPhoto": { "type": "string", "maxLength": 500 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "authorPhoto", "text", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "User notification for live streams, follows, comments, matches, or moderation.",
+      "type": "object",
+      "properties": {
+        "recipientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "type": { "type": "string", "enum": ["live", "follow", "like", "comment", "match", "tournament", "system"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "body": { "type": "string", "maxLength": 240 },
+        "linkTab": { "type": "string", "maxLength": 30 },
+        "linkId": { "type": "string", "maxLength": 128 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientId", "senderId", "senderName", "type", "title", "body", "linkTab", "linkId", "read", "createdAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Moderation report submitted by a player.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetType": { "type": "string", "enum": ["post", "comment", "stream", "user"] },
+        "targetId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "details": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["open", "resolved", "dismissed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "targetType", "targetId", "reason", "details", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserPublic" }, "description": "Public gaming profiles." },
+    "/usersPrivate/{userId}": { "schema": { "$ref": "#/entities/UserPrivate" }, "description": "Private PII and preferences." },
+    "/admins/{userId}": { "schema": { "$ref": "#/entities/AdminRecord" }, "description": "Trusted admin records." },
+    "/follows/{followId}": { "schema": { "$ref": "#/entities/Follow" }, "description": "Follow relationships." },
+    "/streams/{streamId}": { "schema": { "$ref": "#/entities/Stream" }, "description": "Live and historical broadcast metadata." },
+    "/streamSecrets/{streamId}": { "schema": { "$ref": "#/entities/StreamSecret" }, "description": "Private stream invite codes." },
+    "/fixtures/{fixtureId}": { "schema": { "$ref": "#/entities/Fixture" }, "description": "Match day fixtures and final results." },
+    "/fixtures/{fixtureId}/reminders/{userId}": { "schema": { "$ref": "#/entities/FixtureReminder" }, "description": "Fixture reminder subscriptions." },
+    "/tournaments/{tournamentId}": { "schema": { "$ref": "#/entities/Tournament" }, "description": "Gaming tournaments." },
+    "/tournaments/{tournamentId}/registrations/{userId}": { "schema": { "$ref": "#/entities/TournamentRegistration" }, "description": "Registered players and standings." },
+    "/posts/{postId}": { "schema": { "$ref": "#/entities/Post" }, "description": "Social feed posts and highlights." },
+    "/posts/{postId}/likes/{userId}": { "schema": { "$ref": "#/entities/PostLike" }, "description": "Post likes." },
+    "/posts/{postId}/comments/{commentId}": { "schema": { "$ref": "#/entities/PostComment" }, "description": "Post comments." },
+    "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "In-app notifications." },
+    "/reports/{reportId}": { "schema": { "$ref": "#/entities/Report" }, "description": "Content and user moderation reports." }
+  }
+}

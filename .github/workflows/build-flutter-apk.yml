@@ -1,0 +1,63 @@
+name: Build LEGA GAMING LIVE Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'flutter-companion/**'
+      - '.github/workflows/build-flutter-apk.yml'
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: 'stable'
+          cache: true
+
+      - name: Generate Flutter Android project & apply LEGA files
+        run: |
+          flutter create --org com.legagaming.live --platforms android lega_mobile_app
+          cp flutter-companion/pubspec.yaml lega_mobile_app/pubspec.yaml
+          cp flutter-companion/lib/main.dart lega_mobile_app/lib/main.dart
+          cp flutter-companion/android/app/src/main/AndroidManifest.xml lega_mobile_app/android/app/src/main/AndroidManifest.xml
+
+          # Ensure minSdk 24 and targetSdk 34 for both Groovy and Kotlin Gradle templates
+          if [ -f lega_mobile_app/android/app/build.gradle ]; then
+            sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 24/g' lega_mobile_app/android/app/build.gradle
+            sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/g' lega_mobile_app/android/app/build.gradle
+            sed -i 's/targetSdkVersion flutter.targetSdkVersion/targetSdkVersion 34/g' lega_mobile_app/android/app/build.gradle
+            sed -i 's/targetSdk = flutter.targetSdkVersion/targetSdk = 34/g' lega_mobile_app/android/app/build.gradle
+          fi
+          if [ -f lega_mobile_app/android/app/build.gradle.kts ]; then
+            sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/g' lega_mobile_app/android/app/build.gradle.kts
+            sed -i 's/targetSdk = flutter.targetSdkVersion/targetSdk = 34/g' lega_mobile_app/android/app/build.gradle.kts
+          fi
+
+      - name: Install Flutter packages
+        working-directory: lega_mobile_app
+        run: flutter pub get
+
+      - name: Build Android Release APK
+        working-directory: lega_mobile_app
+        run: flutter build apk --release --no-tree-shake-icons
+
+      - name: Upload APK for phone download
+        uses: actions/upload-artifact@v4
+        with:
+          name: LEGA-GAMING-LIVE-Android-APK
+          path: lega_mobile_app/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 30

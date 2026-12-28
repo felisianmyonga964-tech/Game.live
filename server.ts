@@ -1,0 +1,748 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import dotenv from 'dotenv';
+import express from 'express';
+import { createServer as createViteServer } from 'vite';
+import { WebSocket, WebSocketServer } from 'ws';
+
+dotenv.config();
+
+const PORT = Number(process.env.PORT || 3000);
+const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
+fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+
+type StreamPrivacy = 'public' | 'followers' | 'private';
+
+interface ChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  senderPhoto: string;
+  text: string;
+  createdAt: number;
+  isHost: boolean;
+}
+
+interface ViewerInfo {
+  peerId: string;
+  userId: string;
+  displayName: string;
+  joinedAt: number;
+}
+
+interface LiveRoom {
+  streamId: string;
+  hostPeerId: string;
+  hostId: string;
+  hostName: string;
+  hostPhoto: string;
+  hostVerified: boolean;
+  title: string;
+  game: string;
+  privacy: StreamPrivacy;
+  inviteCodeHash: string | null;
+  allowChat: boolean;
+  allowAudio: boolean;
+  quality: string;
+  sourceType: 'screen' | 'camera';
+  startedAt: number;
+  likesCount: number;
+  viewers: Map<string, ViewerInfo>;
+  chatHistory: ChatMessage[];
+}
+
+interface PublicRoomSummary {
+  streamId: string;
+  hostId: string;
+  hostName: string;
+  hostPhoto: string;
+  hostVerified: boolean;
+  title: string;
+  game: string;
+  privacy: StreamPrivacy;
+  allowChat: boolean;
+  allowAudio: boolean;
+  quality: string;
+  sourceType: 'screen' | 'camera';
+  startedAt: number;
+  viewerCount: number;
+  likesCount: number;
+}
+
+interface PeerClient {
+  peerId: string;
+  ws: WebSocket;
+  userId: string;
+  displayName: string;
+  photoURL: string;
+  hostingRoomId: string | null;
+  watchingRoomId: string | null;
+  lastChatAt: number;
+  isAlive: boolean;
+}
+
+const ALLOWED_MEDIA: Record<string, { ext: string; mediaType: 'image' | 'video' }> = {
+  'image/png': { ext: '.png', mediaType: 'image' },
+  'image/jpeg': { ext: '.jpg', mediaType: 'image' },
+  'image/webp': { ext: '.webp', mediaType: 'image' },
+  'image/gif': { ext: '.gif', mediaType: 'image' },
+  'video/mp4': { ext: '.mp4', mediaType: 'video' },
+  'video/webm': { ext: '.webm', mediaType: 'video' },
+};
+
+const ALLOWED_GAMES = new Set(['eFootball', 'EA SPORTS FC', 'FC Mobile', 'FIFA Mods', 'Other']);
+const ALLOWED_PRIVACY = new Set<StreamPrivacy>(['public', 'followers', 'private']);
+const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+const SAFE_FILE_RE = /^[a-zA-Z0-9-]+\.(png|jpg|webp|gif|mp4|webm)$/;
+
+function hashSecret(val: string): string {
+  return crypto.createHash('sha256').update(val).digest('hex');
+}
+
+function timingSafeMatch(candidate: string, expectedHash: string): boolean {
+  const candidateHash = Buffer.from(hashSecret(candidate), 'hex');
+  const expectedBuf = Buffer.from(expectedHash, 'hex');
+  if (candidateHash.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(candidateHash, expectedBuf);
+}
+
+function sanitizeText(input: unknown, maxLen: number): string {
+  if (typeof input !== 'string') return '';
+  return input.trim().slice(0, maxLen);
+}
+
+function sanitizeUrl(input: unknown): string {
+  if (typeof input !== 'string') return '';
+  const trimmed = input.trim().slice(0, 500);
+  if (
+    trimmed === '' ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('/uploads/') ||
+    trimmed.startsWith('/assets/')
+  ) {
+    return trimmed;
+  }
+  return '';
+}
+
+function hasValidMagicBytes(buf: Buffer, mimeType: string): boolean {
+  if (buf.length < 12) return false;
+  if (mimeType === 'image/png') {
+    return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  }
+  if (mimeType === 'image/jpeg') {
+    return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (mimeType === 'image/gif') {
+    return buf.subarray(0, 4).toString('ascii') === 'GIF8';
+  }
+  if (mimeType === 'image/webp') {
+    return buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP';
+  }
+  if (mimeType === 'video/webm') {
+    return buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
+  }
+  if (mimeType === 'video/mp4') {
+    return buf.subarray(4, 8).toString('ascii') === 'ftyp';
+  }
+  return false;
+}
+
+const peers = new Map<string, PeerClient>();
+const rooms = new Map<string, LiveRoom>();
+
+function toPublicRoom(room: LiveRoom): PublicRoomSummary {
+  return {
+    streamId: room.streamId,
+    hostId: room.hostId,
+    hostName: room.hostName,
+    hostPhoto: room.hostPhoto,
+    hostVerified: room.hostVerified,
+    title: room.title,
+    game: room.game,
+    privacy: room.privacy,
+    allowChat: room.allowChat,
+    allowAudio: room.allowAudio,
+    quality: room.quality,
+    sourceType: room.sourceType,
+    startedAt: room.startedAt,
+    viewerCount: room.viewers.size,
+    likesCount: room.likesCount,
+  };
+}
+
+function getPublicRoomList(): PublicRoomSummary[] {
+  return Array.from(rooms.values())
+    .sort((a, b) => b.viewers.size - a.viewers.size || b.startedAt - a.startedAt)
+    .map(toPublicRoom);
+}
+
+function sendJson(ws: WebSocket, payload: Record<string, unknown>): void {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(payload));
+  }
+}
+
+function broadcastAll(payload: Record<string, unknown>): void {
+  const raw = JSON.stringify(payload);
+  for (const peer of peers.values()) {
+    if (peer.ws.readyState === WebSocket.OPEN) {
+      peer.ws.send(raw);
+    }
+  }
+}
+
+function broadcastRoom(room: LiveRoom, payload: Record<string, unknown>, includeHost = true): void {
+  const raw = JSON.stringify(payload);
+  if (includeHost) {
+    const hostPeer = peers.get(room.hostPeerId);
+    if (hostPeer && hostPeer.ws.readyState === WebSocket.OPEN) {
+      hostPeer.ws.send(raw);
+    }
+  }
+  for (const viewerPeerId of room.viewers.keys()) {
+    const viewerPeer = peers.get(viewerPeerId);
+    if (viewerPeer && viewerPeer.ws.readyState === WebSocket.OPEN) {
+      viewerPeer.ws.send(raw);
+    }
+  }
+}
+
+function removeViewerFromRoom(peer: PeerClient): void {
+  const roomId = peer.watchingRoomId;
+  if (!roomId) return;
+  peer.watchingRoomId = null;
+  const room = rooms.get(roomId);
+  if (!room) return;
+  if (room.viewers.delete(peer.peerId)) {
+    const hostPeer = peers.get(room.hostPeerId);
+    if (hostPeer) {
+      sendJson(hostPeer.ws, {
+        type: 'webrtc:viewer-left',
+        streamId: roomId,
+        viewerPeerId: peer.peerId,
+      });
+    }
+    broadcastRoom(room, {
+      type: 'room:stats',
+      streamId: roomId,
+      viewerCount: room.viewers.size,
+      likesCount: room.likesCount,
+    });
+    broadcastAll({
+      type: 'rooms:list',
+      rooms: getPublicRoomList(),
+    });
+  }
+}
+
+function closeHostedRoom(peer: PeerClient, reason = 'ended'): void {
+  const roomId = peer.hostingRoomId;
+  if (!roomId) return;
+  peer.hostingRoomId = null;
+  const room = rooms.get(roomId);
+  if (!room || room.hostPeerId !== peer.peerId) return;
+
+  broadcastRoom(
+    room,
+    {
+      type: 'room:ended',
+      streamId: roomId,
+      reason,
+    },
+    false,
+  );
+  for (const viewerPeerId of room.viewers.keys()) {
+    const vp = peers.get(viewerPeerId);
+    if (vp) vp.watchingRoomId = null;
+  }
+  rooms.delete(roomId);
+  broadcastAll({
+    type: 'rooms:list',
+    rooms: getPublicRoomList(),
+  });
+}
+
+async function startServer(): Promise<void> {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ status: 'ok', activeStreams: rooms.size });
+  });
+
+  app.get('/api/live/rooms', (_req, res) => {
+    res.json({ rooms: getPublicRoomList() });
+  });
+
+  app.get('/api/ice-servers', (_req, res) => {
+    const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
+      { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+    ];
+    if (process.env.TURN_URL) {
+      iceServers.push({
+        urls: process.env.TURN_URL,
+        ...(process.env.TURN_USERNAME ? { username: process.env.TURN_USERNAME } : {}),
+        ...(process.env.TURN_CREDENTIAL ? { credential: process.env.TURN_CREDENTIAL } : {}),
+      });
+    }
+    res.json({ iceServers });
+  });
+
+  app.post('/api/uploads', express.json({ limit: '28mb' }), (req, res) => {
+    const body = req.body as { mimeType?: unknown; dataBase64?: unknown };
+    const mimeType = typeof body?.mimeType === 'string' ? body.mimeType.toLowerCase().trim() : '';
+    const dataBase64 = typeof body?.dataBase64 === 'string' ? body.dataBase64 : '';
+
+    const mediaSpec = ALLOWED_MEDIA[mimeType];
+    if (!mediaSpec || !dataBase64) {
+      res.status(400).json({ error: 'Unsupported file type or empty payload.' });
+      return;
+    }
+
+    const stripped = dataBase64.includes(',') ? dataBase64.split(',')[1] || '' : dataBase64;
+    if (!/^[A-Za-z0-9+/=]+$/.test(stripped)) {
+      res.status(400).json({ error: 'Invalid base64 encoding.' });
+      return;
+    }
+
+    const buffer = Buffer.from(stripped, 'base64');
+    const maxBytes = mediaSpec.mediaType === 'image' ? 5 * 1024 * 1024 : 20 * 1024 * 1024;
+    if (buffer.length === 0 || buffer.length > maxBytes) {
+      res.status(413).json({
+        error: mediaSpec.mediaType === 'image' ? 'Images must be under 5 MB.' : 'Videos must be under 20 MB.',
+      });
+      return;
+    }
+
+    if (!hasValidMagicBytes(buffer, mimeType)) {
+      res.status(400).json({ error: 'File contents do not match declared format.' });
+      return;
+    }
+
+    const safeName = `${crypto.randomUUID()}${mediaSpec.ext}`;
+    const targetPath = path.resolve(UPLOADS_DIR, safeName);
+    if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
+      res.status(400).json({ error: 'Invalid destination path.' });
+      return;
+    }
+
+    fs.writeFileSync(targetPath, buffer);
+    res.status(201).json({
+      url: `/uploads/${safeName}`,
+      mediaType: mediaSpec.mediaType,
+      size: buffer.length,
+    });
+  });
+
+  app.get('/uploads/:filename', (req, res) => {
+    const filename = path.basename(req.params.filename || '');
+    if (!SAFE_FILE_RE.test(filename)) {
+      res.status(400).send('Invalid file name');
+      return;
+    }
+    const resolved = path.resolve(UPLOADS_DIR, filename);
+    if (!resolved.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(resolved)) {
+      res.status(404).send('Not found');
+      return;
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.sendFile(resolved);
+  });
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ server, path: '/ws' });
+
+  wss.on('connection', (ws) => {
+    const peerId = crypto.randomUUID();
+    const peer: PeerClient = {
+      peerId,
+      ws,
+      userId: `guest_${peerId.slice(0, 8)}`,
+      displayName: 'Spectator',
+      photoURL: '',
+      hostingRoomId: null,
+      watchingRoomId: null,
+      lastChatAt: 0,
+      isAlive: true,
+    };
+    peers.set(peerId, peer);
+
+    sendJson(ws, {
+      type: 'connected',
+      peerId,
+      rooms: getPublicRoomList(),
+    });
+
+    ws.on('pong', () => {
+      peer.isAlive = true;
+    });
+
+    ws.on('message', (rawData) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(String(rawData)) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      const type = typeof msg.type === 'string' ? msg.type : '';
+
+      if (type === 'identity:set') {
+        const uid = sanitizeText(msg.userId, 128);
+        if (SAFE_ID_RE.test(uid)) peer.userId = uid;
+        const name = sanitizeText(msg.displayName, 60);
+        if (name) peer.displayName = name;
+        peer.photoURL = sanitizeUrl(msg.photoURL);
+        sendJson(ws, { type: 'rooms:list', rooms: getPublicRoomList() });
+        return;
+      }
+
+      if (type === 'rooms:request') {
+        sendJson(ws, { type: 'rooms:list', rooms: getPublicRoomList() });
+        return;
+      }
+
+      if (type === 'room:create') {
+        const requestedId = sanitizeText(msg.streamId, 128);
+        const streamId = SAFE_ID_RE.test(requestedId) ? requestedId : `stream_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+        const title = sanitizeText(msg.title, 120) || 'Live Football Gaming Match';
+        const gameRaw = sanitizeText(msg.game, 32);
+        const game = ALLOWED_GAMES.has(gameRaw) ? gameRaw : 'EA SPORTS FC';
+        const privacyRaw = sanitizeText(msg.privacy, 16) as StreamPrivacy;
+        const privacy: StreamPrivacy = ALLOWED_PRIVACY.has(privacyRaw) ? privacyRaw : 'public';
+        const allowChat = msg.allowChat !== false;
+        const allowAudio = Boolean(msg.allowAudio);
+        const quality = sanitizeText(msg.quality, 16) || '720p30';
+        const sourceType = msg.sourceType === 'camera' ? 'camera' : 'screen';
+        const inviteCode = sanitizeText(msg.inviteCode, 32);
+        const hostId = SAFE_ID_RE.test(sanitizeText(msg.hostId, 128)) ? sanitizeText(msg.hostId, 128) : peer.userId;
+        const hostName = sanitizeText(msg.hostName, 60) || peer.displayName || 'Streamer';
+        const hostPhoto = sanitizeUrl(msg.hostPhoto || peer.photoURL);
+        const hostVerified = Boolean(msg.hostVerified);
+
+        if (peer.hostingRoomId) {
+          closeHostedRoom(peer, 'replaced');
+        }
+        removeViewerFromRoom(peer);
+
+        const room: LiveRoom = {
+          streamId,
+          hostPeerId: peer.peerId,
+          hostId,
+          hostName,
+          hostPhoto,
+          hostVerified,
+          title,
+          game,
+          privacy,
+          inviteCodeHash: privacy === 'private' && inviteCode.length >= 4 ? hashSecret(inviteCode) : null,
+          allowChat,
+          allowAudio,
+          quality,
+          sourceType,
+          startedAt: Date.now(),
+          likesCount: 0,
+          viewers: new Map(),
+          chatHistory: [],
+        };
+
+        rooms.set(streamId, room);
+        peer.hostingRoomId = streamId;
+        peer.userId = hostId;
+        peer.displayName = hostName;
+        peer.photoURL = hostPhoto;
+
+        sendJson(ws, {
+          type: 'room:created',
+          room: toPublicRoom(room),
+        });
+
+        broadcastAll({
+          type: 'rooms:list',
+          rooms: getPublicRoomList(),
+        });
+
+        if (privacy !== 'private') {
+          broadcastAll({
+            type: 'notification:live',
+            room: toPublicRoom(room),
+          });
+        }
+        return;
+      }
+
+      if (type === 'room:update') {
+        const roomId = peer.hostingRoomId;
+        if (!roomId) return;
+        const room = rooms.get(roomId);
+        if (!room || room.hostPeerId !== peer.peerId) return;
+
+        const nextTitle = sanitizeText(msg.title, 120);
+        if (nextTitle) room.title = nextTitle;
+        if (typeof msg.allowChat === 'boolean') room.allowChat = msg.allowChat;
+        if (typeof msg.allowAudio === 'boolean') room.allowAudio = msg.allowAudio;
+        const nextPrivacy = sanitizeText(msg.privacy, 16) as StreamPrivacy;
+        if (ALLOWED_PRIVACY.has(nextPrivacy)) {
+          room.privacy = nextPrivacy;
+          if (nextPrivacy === 'private') {
+            const code = sanitizeText(msg.inviteCode, 32);
+            if (code.length >= 4) room.inviteCodeHash = hashSecret(code);
+          } else {
+            room.inviteCodeHash = null;
+          }
+        }
+
+        broadcastRoom(room, {
+          type: 'room:updated',
+          room: toPublicRoom(room),
+        });
+        broadcastAll({
+          type: 'rooms:list',
+          rooms: getPublicRoomList(),
+        });
+        return;
+      }
+
+      if (type === 'room:end') {
+        closeHostedRoom(peer, 'ended');
+        return;
+      }
+
+      if (type === 'room:join') {
+        const streamId = sanitizeText(msg.streamId, 128);
+        const room = rooms.get(streamId);
+        if (!room) {
+          sendJson(ws, { type: 'room:error', streamId, message: 'This live broadcast has ended or does not exist.' });
+          return;
+        }
+        if (room.privacy === 'private' && room.inviteCodeHash) {
+          const suppliedCode = sanitizeText(msg.inviteCode, 32);
+          if (!suppliedCode || !timingSafeMatch(suppliedCode, room.inviteCodeHash)) {
+            sendJson(ws, { type: 'room:error', streamId, code: 'INVITE_REQUIRED', message: 'Enter the valid invite code to watch this private stream.' });
+            return;
+          }
+        }
+
+        if (peer.watchingRoomId && peer.watchingRoomId !== streamId) {
+          removeViewerFromRoom(peer);
+        }
+
+        if (room.hostPeerId !== peer.peerId) {
+          room.viewers.set(peer.peerId, {
+            peerId: peer.peerId,
+            userId: peer.userId,
+            displayName: sanitizeText(msg.displayName, 60) || peer.displayName,
+            joinedAt: Date.now(),
+          });
+          peer.watchingRoomId = streamId;
+        }
+
+        sendJson(ws, {
+          type: 'room:joined',
+          room: toPublicRoom(room),
+          chatHistory: room.chatHistory,
+          isHost: room.hostPeerId === peer.peerId,
+        });
+
+        if (room.hostPeerId !== peer.peerId) {
+          const hostPeer = peers.get(room.hostPeerId);
+          if (hostPeer) {
+            sendJson(hostPeer.ws, {
+              type: 'webrtc:viewer-joined',
+              streamId,
+              viewerPeerId: peer.peerId,
+              viewerName: peer.displayName,
+            });
+          }
+        }
+
+        broadcastRoom(room, {
+          type: 'room:stats',
+          streamId,
+          viewerCount: room.viewers.size,
+          likesCount: room.likesCount,
+        });
+        broadcastAll({
+          type: 'rooms:list',
+          rooms: getPublicRoomList(),
+        });
+        return;
+      }
+
+      if (type === 'room:leave') {
+        removeViewerFromRoom(peer);
+        return;
+      }
+
+      if (type === 'webrtc:offer') {
+        const streamId = sanitizeText(msg.streamId, 128);
+        const targetPeerId = sanitizeText(msg.targetPeerId, 128);
+        const room = rooms.get(streamId);
+        if (!room || room.hostPeerId !== peer.peerId) return;
+        const target = peers.get(targetPeerId);
+        if (!target || target.watchingRoomId !== streamId) return;
+        sendJson(target.ws, {
+          type: 'webrtc:offer',
+          streamId,
+          fromPeerId: peer.peerId,
+          sdp: msg.sdp,
+        });
+        return;
+      }
+
+      if (type === 'webrtc:answer') {
+        const streamId = sanitizeText(msg.streamId, 128);
+        const room = rooms.get(streamId);
+        if (!room || !room.viewers.has(peer.peerId)) return;
+        const host = peers.get(room.hostPeerId);
+        if (!host) return;
+        sendJson(host.ws, {
+          type: 'webrtc:answer',
+          streamId,
+          fromPeerId: peer.peerId,
+          sdp: msg.sdp,
+        });
+        return;
+      }
+
+      if (type === 'webrtc:ice-candidate') {
+        const streamId = sanitizeText(msg.streamId, 128);
+        const targetPeerId = sanitizeText(msg.targetPeerId, 128);
+        const room = rooms.get(streamId);
+        if (!room) return;
+        const isHost = room.hostPeerId === peer.peerId;
+        const isViewer = room.viewers.has(peer.peerId);
+        if (!isHost && !isViewer) return;
+
+        const targetId = isHost ? targetPeerId : room.hostPeerId;
+        const target = peers.get(targetId);
+        if (!target) return;
+        sendJson(target.ws, {
+          type: 'webrtc:ice-candidate',
+          streamId,
+          fromPeerId: peer.peerId,
+          candidate: msg.candidate,
+        });
+        return;
+      }
+
+      if (type === 'chat:send') {
+        const streamId = sanitizeText(msg.streamId, 128);
+        const room = rooms.get(streamId);
+        if (!room || !room.allowChat) return;
+        const isMember = room.hostPeerId === peer.peerId || room.viewers.has(peer.peerId);
+        if (!isMember) return;
+        const now = Date.now();
+        if (now - peer.lastChatAt < 350) return;
+        const text = sanitizeText(msg.text, 300);
+        if (!text) return;
+        peer.lastChatAt = now;
+
+        const chatMsg: ChatMessage = {
+          id: crypto.randomUUID(),
+          senderId: peer.userId,
+          senderName: sanitizeText(msg.senderName, 60) || peer.displayName,
+          senderPhoto: sanitizeUrl(msg.senderPhoto || peer.photoURL),
+          text,
+          createdAt: now,
+          isHost: room.hostPeerId === peer.peerId,
+        };
+        room.chatHistory.push(chatMsg);
+        if (room.chatHistory.length > 100) {
+          room.chatHistory.splice(0, room.chatHistory.length - 100);
+        }
+        broadcastRoom(room, {
+          type: 'chat:message',
+          streamId,
+          message: chatMsg,
+        });
+        return;
+      }
+
+      if (type === 'chat:delete') {
+        const streamId = sanitizeText(msg.streamId, 128);
+        const messageId = sanitizeText(msg.messageId, 128);
+        const room = rooms.get(streamId);
+        if (!room) return;
+        const idx = room.chatHistory.findIndex((m) => m.id === messageId);
+        if (idx === -1) return;
+        const target = room.chatHistory[idx];
+        if (room.hostPeerId === peer.peerId || target.senderId === peer.userId) {
+          room.chatHistory.splice(idx, 1);
+          broadcastRoom(room, {
+            type: 'chat:deleted',
+            streamId,
+            messageId,
+          });
+        }
+        return;
+      }
+
+      if (type === 'reaction:send') {
+        const streamId = sanitizeText(msg.streamId, 128);
+        const room = rooms.get(streamId);
+        if (!room) return;
+        if (room.hostPeerId !== peer.peerId && !room.viewers.has(peer.peerId)) return;
+        const allowedKinds = new Set(['heart', 'fire', 'trophy', 'goal']);
+        const kind = typeof msg.kind === 'string' && allowedKinds.has(msg.kind) ? msg.kind : 'heart';
+        room.likesCount += 1;
+        broadcastRoom(room, {
+          type: 'reaction:burst',
+          streamId,
+          kind,
+          likesCount: room.likesCount,
+          viewerCount: room.viewers.size,
+        });
+      }
+    });
+
+    ws.on('close', () => {
+      removeViewerFromRoom(peer);
+      closeHostedRoom(peer, 'disconnected');
+      peers.delete(peerId);
+    });
+  });
+
+  const heartbeat = setInterval(() => {
+    for (const peer of peers.values()) {
+      if (!peer.isAlive) {
+        peer.ws.terminate();
+        continue;
+      }
+      peer.isAlive = false;
+      peer.ws.ping();
+    }
+  }, 30000);
+
+  wss.on('close', () => {
+    clearInterval(heartbeat);
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`LEGA GAMING LIVE server running on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

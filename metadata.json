@@ -1,0 +1,6 @@
+{
+  "name": "LEGA GAMING LIVE",
+  "description": "Mobile-first football gaming social network featuring real-time WebRTC live screen streaming, match day fixtures, tournaments, gaming highlights feed, player profiles, and admin moderation.",
+  "requestFramePermissions": ["camera", "microphone", "display-capture"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
