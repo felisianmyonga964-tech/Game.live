@@ -56,7 +56,7 @@ class _PostsScreenState extends State<PostsScreen> {
   }
 
   Future<void> _pickAndUploadPhoto() async {
-    final file = await _picker.pickImage(source: ImageSource.gallery, maxWidth: 1280, imageQuality: 85);
+    final file = await _picker.pickImage(source: ImageSource.gallery, maxWidth: 960, imageQuality: 78);
     if (file == null) return;
     setState(() => _uploading = true);
     try {
@@ -173,6 +173,7 @@ class _PostsScreenState extends State<PostsScreen> {
                   child: Image.network(
                     LegaApiService.resolveMediaUrl(widget.serverOrigin, _uploadedImageUrl),
                     height: 160,
+                    cacheWidth: 640,
                     fit: BoxFit.cover,
                     errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                   ),
@@ -264,6 +265,7 @@ class _PostsScreenState extends State<PostsScreen> {
                         LegaApiService.resolveMediaUrl(widget.serverOrigin, img),
                         height: 190,
                         width: double.infinity,
+                        cacheWidth: 640,
                         fit: BoxFit.cover,
                         errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                       ),

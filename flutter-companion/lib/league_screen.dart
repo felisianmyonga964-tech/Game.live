@@ -164,7 +164,7 @@ class _LeagueScreenState extends State<LeagueScreen> {
   }
 
   Future<String?> _pickLogoUpload() async {
-    final file = await _picker.pickImage(source: ImageSource.gallery, maxWidth: 600, imageQuality: 85);
+    final file = await _picker.pickImage(source: ImageSource.gallery, maxWidth: 512, imageQuality: 78);
     if (file == null) return null;
     setState(() => _uploadingLogo = true);
     try {
@@ -618,6 +618,7 @@ class _LeagueScreenState extends State<LeagueScreen> {
           resolved,
           width: 34,
           height: 34,
+          cacheWidth: 102,
           fit: BoxFit.contain,
           errorBuilder: (_, __, ___) => _fallbackShield(team),
         ),
@@ -801,6 +802,7 @@ class _LeagueScreenState extends State<LeagueScreen> {
                                           p1PhotoUrl,
                                           width: 34,
                                           height: 34,
+                                          cacheWidth: 102,
                                           fit: BoxFit.cover,
                                           alignment: Alignment.topCenter,
                                           errorBuilder: (_, __, ___) => const SizedBox.shrink(),
@@ -846,6 +848,7 @@ class _LeagueScreenState extends State<LeagueScreen> {
                                           p2PhotoUrl,
                                           width: 34,
                                           height: 34,
+                                          cacheWidth: 102,
                                           fit: BoxFit.cover,
                                           alignment: Alignment.topCenter,
                                           errorBuilder: (_, __, ___) => const SizedBox.shrink(),

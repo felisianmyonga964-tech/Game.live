@@ -36,6 +36,7 @@ class _LiveScreenState extends State<LiveScreen> {
   String _game = 'FC Mobile';
   String _privacy = 'public';
   bool _includeMic = true;
+  bool _lowRamMode = true;
   bool _isHosting = false;
   bool _isWatching = false;
   bool _busy = false;
@@ -141,28 +142,43 @@ class _LiveScreenState extends State<LiveScreen> {
         await FlutterForegroundTask.requestNotificationPermission();
       }
 
-      // Real Android MediaProjection screen capture with user permission
+      // 1. Request Android screen capture consent FIRST (required before starting mediaProjection FGS on Android 14+)
+      final granted = await Helper.requestCapturePermission();
+      if (!granted) {
+        if (mounted) {
+          setState(() {
+            _statusMessage = 'Ruhusa ya kushare skrini ilikataliwa.';
+            _busy = false;
+          });
+        }
+        return;
+      }
+
+      // 2. Start mediaProjection foreground service BEFORE getDisplayMedia (prevents Android 10-15 SecurityException crash)
+      try {
+        final isRunning = await FlutterForegroundTask.isRunningService;
+        if (isRunning) {
+          await FlutterForegroundTask.restartService();
+        } else {
+          await FlutterForegroundTask.startService(
+            serviceId: 1001,
+            notificationTitle: 'LEGA GAMING LIVE',
+            notificationText: 'Unarusha skrini live: $title',
+          );
+        }
+        await Future.delayed(const Duration(milliseconds: 300));
+      } catch (_) {
+        // Proceed if foreground service is already active
+      }
+
+      // 3. Start WebRTC screen capture with safe mobile constraints (audio attached separately via mic)
       final mediaStream = await navigator.mediaDevices.getDisplayMedia({
         'video': {
-          'mandatory': {
-            'minWidth': '720',
-            'minHeight': '1280',
-            'minFrameRate': '30',
-          },
+          'deviceId': 'broadcast',
+          'selector': 'screen',
         },
-        'audio': _includeMic,
+        'audio': false,
       });
-
-      // Start foreground service safely after MediaProjection permission is granted (Android 14+)
-      try {
-        await FlutterForegroundTask.startService(
-          serviceId: 1001,
-          notificationTitle: 'LEGA GAMING LIVE',
-          notificationText: 'Unarusha skrini live: $title',
-        );
-      } catch (_) {
-        // Proceed if WebRTC plugin foreground service is already active
-      }
 
       if (_includeMic && mediaStream.getAudioTracks().isEmpty) {
         try {
@@ -213,7 +229,7 @@ class _LiveScreenState extends State<LiveScreen> {
         'inviteCode': _privacy == 'private' ? _inviteCtrl.text.trim() : '',
         'allowChat': true,
         'allowAudio': _includeMic,
-        'quality': '720p30',
+        'quality': _lowRamMode ? '480p24' : '720p30',
         'sourceType': 'screen',
       });
 
@@ -434,7 +450,8 @@ class _LiveScreenState extends State<LiveScreen> {
       if (mounted) {
         setState(() {
           _chat.add(Map<String, dynamic>.from(map['message'] as Map));
-          if (_chat.length > 80) _chat.removeAt(0);
+          final cap = _lowRamMode ? 40 : 60;
+          if (_chat.length > cap) _chat.removeAt(0);
         });
       }
     }
@@ -449,7 +466,21 @@ class _LiveScreenState extends State<LiveScreen> {
     final pc = await createPeerConnection({'iceServers': _iceServers});
     _viewerPcs[viewerPeerId] = pc;
     for (final track in stream.getTracks()) {
-      await pc.addTrack(track, stream);
+      final sender = await pc.addTrack(track, stream);
+      if (_lowRamMode && track.kind == 'video') {
+        try {
+          final params = sender.parameters;
+          if (params.encodings != null && params.encodings!.isNotEmpty) {
+            final enc = params.encodings![0];
+            enc.maxBitrate = 850000;
+            enc.maxFramerate = 24;
+            enc.scaleResolutionDownBy = 1.5;
+            await sender.setParameters(params);
+          }
+        } catch (_) {
+          // Keep default encoder parameters if platform rejects tuning
+        }
+      }
     }
     pc.onIceCandidate = (candidate) {
       if (candidate.candidate != null) {
@@ -502,7 +533,9 @@ class _LiveScreenState extends State<LiveScreen> {
     _streamId = null;
 
     try {
-      await FlutterForegroundTask.stopService();
+      if (await FlutterForegroundTask.isRunningService) {
+        await FlutterForegroundTask.stopService();
+      }
     } catch (_) {
       // Ignore if not running
     }
@@ -788,6 +821,16 @@ class _LiveScreenState extends State<LiveScreen> {
             title: const Text('Washa Sauti / Mic'),
             value: _includeMic,
             onChanged: (v) => setState(() => _includeMic = v),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Hali ya Simu za RAM 3GB+ (Laini)'),
+            subtitle: const Text(
+              'Inapunguza matumizi ya RAM na data (480p · 24fps) ili app isijifunge.',
+              style: TextStyle(fontSize: 11, color: Colors.white60),
+            ),
+            value: _lowRamMode,
+            onChanged: (v) => setState(() => _lowRamMode = v),
           ),
           const SizedBox(height: 12),
           SizedBox(

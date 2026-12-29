@@ -118,19 +118,39 @@ class LegaApiService {
     required String passcode,
     required bool configured,
   }) async {
-    final endpoint = configured ? '/api/admin/verify' : '/api/admin/setup';
-    final res = await http
-        .post(
-          Uri.parse('${normalizeOrigin(origin)}$endpoint'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({'passcode': passcode.trim()}),
-        )
-        .timeout(const Duration(seconds: 10));
-    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    final clean = passcode.trim();
+    if (clean.length < 4) {
+      throw Exception('Passcode lazima iwe na herufi au tarakimu 4 au zaidi.');
+    }
+    Future<http.Response> send(String endpoint) {
+      return http
+          .post(
+            Uri.parse('${normalizeOrigin(origin)}$endpoint'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'passcode': clean}),
+          )
+          .timeout(const Duration(seconds: 12));
+    }
+
+    var res = await send(configured ? '/api/admin/verify' : '/api/admin/setup');
+    var body = jsonDecode(res.body) as Map<String, dynamic>;
+    final errText = body['error']?.toString() ?? '';
+
+    if (res.statusCode == 409 && configured && errText.toLowerCase().contains('no admin passcode')) {
+      res = await send('/api/admin/setup');
+      body = jsonDecode(res.body) as Map<String, dynamic>;
+    }
+
     if (res.statusCode >= 200 && res.statusCode < 300 && body['token'] is String) {
       return body['token'] as String;
     }
-    throw Exception(body['error']?.toString() ?? 'Passcode si sahihi.');
+    if (res.statusCode == 401) {
+      throw Exception('Passcode si sahihi. Jaribu tena.');
+    }
+    if (res.statusCode == 429) {
+      throw Exception('Umejaribu mara nyingi. Subiri dakika chache kisha jaribu tena.');
+    }
+    throw Exception(body['error']?.toString() ?? 'Imeshindikana kuthibitisha passcode.');
   }
 
   static Future<String> editTextWithAi(

@@ -38,10 +38,10 @@
             </intent-filter>
         </activity>
 
-        <!-- Required Android 14+ foreground service for background screen capture -->
+        <!-- Required Android 10-15 foreground service for background screen capture -->
         <service
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
-            android:foregroundServiceType="mediaProjection|microphone"
+            android:foregroundServiceType="mediaProjection"
             android:exported="false" />
 
         <meta-data

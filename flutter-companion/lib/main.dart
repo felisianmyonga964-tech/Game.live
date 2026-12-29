@@ -14,6 +14,8 @@ import 'profile_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  PaintingBinding.instance.imageCache.maximumSize = 50;
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 32 * 1024 * 1024;
   FlutterForegroundTask.initCommunicationPort();
   runApp(const LegaGamingLiveApp());
 }
@@ -163,6 +165,7 @@ class _LegaShellPageState extends State<LegaShellPage> {
           resolved,
           width: 54,
           height: 54,
+          cacheWidth: 162,
           fit: BoxFit.contain,
           errorBuilder: (_, __, ___) => _fallbackMatchLogo(team),
         ),
@@ -199,6 +202,7 @@ class _LegaShellPageState extends State<LegaShellPage> {
           resolved,
           width: 118,
           height: 118,
+          cacheWidth: 256,
           fit: BoxFit.contain,
           errorBuilder: (_, __, ___) => _watermarkText(team),
         ),
@@ -225,6 +229,7 @@ class _LegaShellPageState extends State<LegaShellPage> {
     if (resolved.isNotEmpty) {
       return Image.network(
         resolved,
+        cacheWidth: 320,
         fit: BoxFit.cover,
         alignment: Alignment.topCenter,
         errorBuilder: (_, __, ___) => _fallbackPortrait(name, accentColor),
@@ -281,6 +286,7 @@ class _LegaShellPageState extends State<LegaShellPage> {
                   resolved,
                   width: 42,
                   height: 42,
+                  cacheWidth: 128,
                   fit: BoxFit.contain,
                   errorBuilder: (_, __, ___) => _fallbackMatchLogo(team),
                 )
@@ -390,6 +396,7 @@ class _LegaShellPageState extends State<LegaShellPage> {
                     if (samplePosterUrl.isNotEmpty)
                       Image.network(
                         samplePosterUrl,
+                        cacheWidth: 640,
                         fit: BoxFit.cover,
                         errorBuilder: (_, __, ___) => Container(color: const Color(0xFF0D1536)),
                       )
